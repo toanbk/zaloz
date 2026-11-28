@@ -9,7 +9,6 @@ import '../rust_lib/api/vault.dart' as rust;
 import 'account_session.dart';
 import 'key_store.dart';
 import 'mapping.dart';
-import 'pairing.dart';
 import 'protocol/managed_channel.dart';
 import 'protocol/noise_channel.dart';
 import 'vault.dart';
@@ -348,12 +347,11 @@ class RealServerLink implements ServerLink, WakeableLink {
   @override
   Future<PairingOffer> createPairing({required DeviceRole role}) async {
     final result = asJson(await _channel.request('pairing.create', {'role': deviceRoleToWire(role)}));
-    final offer = pairingOfferFromJson(result);
-    final root = vault.root.value;
-    if (root == null) return offer;
-    // Added locally: the root goes from this screen to the other camera and
-    // never through the server. Re-encode cleanly into the base64 pairing URI.
-    return PairingOffer(uri: withPairingVault(offer.uri, root), expiresAt: offer.expiresAt);
+    // The vault root is deliberately not embedded: this code is shown as a
+    // QR and copied to the clipboard, and the root never expires. The new
+    // device gets the root through vault.request + an approved vault.grant,
+    // wrapped to its box key after a fingerprint check.
+    return pairingOfferFromJson(result);
   }
 
   @override

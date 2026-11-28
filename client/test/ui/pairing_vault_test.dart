@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:zalos/src/data/pairing.dart';
 import 'package:zalos/src/domain/models.dart';
 import 'package:zalos/src/domain/services.dart';
 import 'package:zalos/src/ui/components/pressable.dart';
@@ -26,6 +27,11 @@ void main() {
       await tester.enterText(byKey('pairUri'), FakeZalosApp.samplePairingUri);
       await tester.pump();
       await tester.tap(byKey('pairConnect'));
+      await tester.pumpAndSettle();
+      // The server and key fingerprint are shown before anything connects.
+      expect(find.textContaining('zalos.tailnet.ts.net:8443'), findsOneWidget);
+      expect(find.textContaining(serverKeyFingerprint(parsePairingUri(FakeZalosApp.samplePairingUri).serverPublicKey)), findsOneWidget);
+      await tester.tap(byKey('confirmOk'));
       await tester.pump(const Duration(milliseconds: 50));
       expect(tester.widget<ZButton>(byKey('pairConnect')).loading, isTrue);
       await settle(tester);
@@ -35,6 +41,7 @@ void main() {
 
       h.app.pairError = null;
       await tapKey(tester, 'pairConnect');
+      await tapKey(tester, 'confirmOk', scroll: false);
       expect(byKey('pairingScreen'), findsNothing);
       expect(byKey(entry.value.width >= 720 ? 'wideShell' : 'compactShell'), findsOneWidget);
       await drain(tester);
@@ -61,6 +68,9 @@ void main() {
     await tapKey(tester, 'pairScan');
     platform.scannerOnCode!(FakeZalosApp.samplePairingUri);
     await settle(tester);
+    // A scan alone never connects: the user confirms the server first.
+    expect(byKey('compactShell'), findsNothing);
+    await tapKey(tester, 'confirmOk', scroll: false);
     expect(byKey('compactShell'), findsOneWidget);
     await drain(tester);
   });

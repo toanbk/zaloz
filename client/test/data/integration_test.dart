@@ -10,6 +10,7 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:zalos/src/data/account_session.dart';
 import 'package:zalos/src/data/key_store.dart';
+import 'package:zalos/src/data/pairing.dart';
 import 'package:zalos/src/data/real_app.dart';
 import 'package:zalos/src/data/server_link.dart';
 import 'package:zalos/src/data/vault.dart';
@@ -36,8 +37,15 @@ void main() {
 
   Future<Device> pairAdmin([String name = 'Device A']) async => pair(await server.pairUri(role: 'admin'), name);
 
-  String withVaultRoot(String uri, List<int> root) =>
-      '$uri&vault=${base64Url.encode(root).replaceAll('=', '')}';
+  /// In-app pairing codes no longer carry the vault root: the new device
+  /// asks for it and an admin approves, as a user would on device A.
+  Future<void> approveNewDevice(Device admin, Device device) async {
+    await waitFor(() => admin.link.vaultRequests.value.isNotEmpty, what: 'vault request on admin');
+    await admin.link.approveVaultRequest(admin.link.vaultRequests.value.single);
+    await waitFor(() => device.app.vault.value == VaultState.ready, what: 'new device vault ready');
+  }
+
+  String withVaultRoot(String uri, List<int> root) => rewritePairingUri(uri, vaultRoot: root);
 
   /// Writes a foreign vault key for [slot] straight into the server db so a
   /// vault.setKey from the client conflicts.
@@ -102,13 +110,10 @@ void main() {
 
     await expectLater(second.pair('zalos://pair?host=x', deviceName: 'x'), throwsA(isA<PairingException>()));
 
-    final unknown = uri.replaceFirst(RegExp(r'id=[0-9a-f]+'), 'id=00000000deadbeef');
+    final unknown = rewritePairingUri(uri, pairingId: '00000000deadbeef');
     await expectLater(second.pair(unknown, deviceName: 'x'), throwsA(isA<PairingException>()));
 
-    final wrongSecret = (await server.pairUri()).replaceFirst(
-      RegExp(r'secret=[^&]+'),
-      'secret=${base64Url.encode(List.filled(32, 1)).replaceAll('=', '')}',
-    );
+    final wrongSecret = rewritePairingUri(await server.pairUri(), secret: List.filled(32, 1));
     await expectLater(second.pair(wrongSecret, deviceName: 'x'), throwsA(isA<PairingException>()));
 
     final restored = await RealZalosApp.open(a.keyStore);
@@ -146,11 +151,14 @@ void main() {
   test('text from device A shows once on A and once on B, threads stay ordered', () async {
     final a = await pairAdmin();
     final offer = await a.link.createPairing(role: DeviceRole.member);
-    expect(offer.uri, contains('host=127.0.0.1&port=${server.port}&'));
-    expect(offer.uri, contains('&vault='));
+    final parsed = parsePairingUri(offer.uri);
+    expect(parsed.host, '127.0.0.1');
+    expect(parsed.port, server.port);
+    expect(parsed.vaultRoot, isNull);
     expect(offer.expiresAt, greaterThan(DateTime.now().millisecondsSinceEpoch));
     final b = await pair(offer.uri, 'Device B');
     expect(b.link.manifest.value!.role, DeviceRole.member);
+    await approveNewDevice(a, b);
 
     final slot = await loginFakeAccount(a);
     await a.link.setDeviceAcl(b.link.manifest.value!.deviceId, [slot]);
@@ -316,6 +324,7 @@ void main() {
     proxies.add(proxy);
     final offer = await a.link.createPairing(role: DeviceRole.member);
     final b = await pair(withPort(offer.uri, proxy.port), 'Device B');
+    await approveNewDevice(a, b);
 
     final slot = await loginFakeAccount(a);
     await a.link.setDeviceAcl(b.link.manifest.value!.deviceId, [slot]);
@@ -368,6 +377,7 @@ void main() {
     final a = await pairAdmin();
     final offer = await a.link.createPairing(role: DeviceRole.member);
     final b = await pair(offer.uri, 'Device B');
+    await approveNewDevice(a, b);
     final slot = await loginFakeAccount(a);
     await a.link.setDeviceAcl(b.link.manifest.value!.deviceId, [slot]);
     final sa = await openAccount(a, slot);
@@ -408,6 +418,7 @@ void main() {
     final a = await pairAdmin();
     final offer = await a.link.createPairing(role: DeviceRole.member);
     final b = await pair(offer.uri, 'Device B');
+    await approveNewDevice(a, b);
     final slot = await loginFakeAccount(a);
     await a.link.setDeviceAcl(b.link.manifest.value!.deviceId, [slot]);
     final sa = await openAccount(a, slot);
@@ -533,6 +544,7 @@ void main() {
     final a = await pairAdmin();
     final offer = await a.link.createPairing(role: DeviceRole.member);
     final b = await pair(offer.uri, 'Device B');
+    await approveNewDevice(a, b);
     final slot = await loginFakeAccount(a);
     await a.link.setDeviceAcl(b.link.manifest.value!.deviceId, [slot]);
     final sb = await openAccount(b, slot);
@@ -619,7 +631,7 @@ void main() {
       expect(history.value.map((m) => m.text), ['top secret', 'psst']);
     });
 
-    test('a device paired from a uri carrying the root reads history', () async {
+    test('an in-app pairing code never carries the root; the new device reads history after approval', () async {
       final a = await pairAdmin();
       final slot = await loginFakeAccount(a);
       final sa = await openAccount(a, slot);
@@ -629,10 +641,17 @@ void main() {
       }
 
       final offer = await a.link.createPairing(role: DeviceRole.member);
+      // The QR is shown on screen and copied to the clipboard; the
+      // long-lived root must not travel in it.
+      expect(parsePairingUri(offer.uri).vaultRoot, isNull);
       final b = await pair(offer.uri, 'Device B');
-      expect(b.app.vault.value, VaultState.ready);
+      expect(b.app.vault.value, isNot(VaultState.ready));
+      expect((await Credentials.load(b.keyStore))!.vaultRoot, isNull);
+
+      await waitFor(() => a.link.vaultRequests.value.isNotEmpty, what: 'request on A');
+      await a.link.approveVaultRequest(a.link.vaultRequests.value.single);
+      await waitFor(() => b.app.vault.value == VaultState.ready, what: 'B ready');
       expect((await Credentials.load(b.keyStore))!.vaultRoot, (await Credentials.load(a.keyStore))!.vaultRoot);
-      expect(a.link.vaultRequests.value, isEmpty);
 
       final b0 = b.link.manifest.value!.deviceId;
       await a.link.setDeviceAcl(b0, [slot]);
@@ -785,12 +804,11 @@ void main() {
     test('the claimed root is persisted before the claim resolves', () async {
       final a = await pairAdmin();
       // pair() only resolves after the vault work settled; the root must
-      // already be on disk, and it is the same root pairing uris carry.
+      // already be on disk. It never travels in an in-app pairing code.
       final stored = (await Credentials.load(a.keyStore))!.vaultRoot;
       expect(stored, isNotNull);
       final offer = await a.link.createPairing(role: DeviceRole.member);
-      final encoded = base64Url.encode(stored!).replaceAll('=', '');
-      expect(offer.uri, contains('vault=$encoded'));
+      expect(parsePairingUri(offer.uri).vaultRoot, isNull);
     });
 
     test('a mismatched pairing-uri root is discarded, falls back to approval', () async {
@@ -846,8 +864,9 @@ void main() {
 
         // B pairs with the real root; its manifest shows slot1 keyed and
         // slot2 unkeyed. Inside B's setKey window a foreign key lands.
+        // vault.setKey is admin-only, so B needs the admin role to race.
         final rootA = (await Credentials.load(a.keyStore))!.vaultRoot;
-        final b = await pair(withVaultRoot(await server.pairUri(), rootA!), 'Device B');
+        final b = await pair(withVaultRoot(await server.pairUri(role: 'admin'), rootA!), 'Device B');
         await a.link.setDeviceAcl(b.link.manifest.value!.deviceId, [slot1, slot2]);
         await waitFor(() => b.link.manifest.value!.accounts.length == 2, what: 'accounts on B');
         await b.app.requestVaultApproval();
@@ -866,6 +885,7 @@ void main() {
     final a = await pairAdmin();
     final offer = await a.link.createPairing(role: DeviceRole.member);
     final b = await pair(offer.uri, 'Device B');
+    await approveNewDevice(a, b);
     final slot = await loginFakeAccount(a);
     await a.link.setDeviceAcl(b.link.manifest.value!.deviceId, [slot]);
     final sa = await openAccount(a, slot);
@@ -912,6 +932,7 @@ void main() {
     proxies.add(proxy);
     final offer = await a.link.createPairing(role: DeviceRole.member);
     final b = await pair(withPort(offer.uri, proxy.port), 'Device B');
+    await approveNewDevice(a, b);
     final slot = await loginFakeAccount(a);
     await a.link.setDeviceAcl(b.link.manifest.value!.deviceId, [slot]);
     final sa = await openAccount(a, slot);
@@ -927,8 +948,23 @@ void main() {
     const count = 300;
     for (var i = 1; i <= count; i++) {
       await sa.sendText(friend, user, 'm$i');
+      // Stay under the server's send rate limit (20/s refill) so every
+      // send lands instead of failing as rate_limited.
+      await Future<void>.delayed(const Duration(milliseconds: 55));
     }
-    final seqOnA = (sa as RealAccountSession).lastSeq;
+    // Each send's events (the message, then its echo) reach A after
+    // sendText returns; read the sequence once it stops moving.
+    var seqOnA = -1;
+    for (var stable = 0; stable < 5;) {
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      final seq = (sa as RealAccountSession).lastSeq;
+      if (seq == seqOnA) {
+        stable++;
+      } else {
+        stable = 0;
+        seqOnA = seq;
+      }
+    }
     expect(seqOnA - seqBefore, greaterThan(500));
 
     proxy.enable();
@@ -1009,6 +1045,7 @@ void main() {
     proxies.add(proxy);
     final offer = await a.link.createPairing(role: DeviceRole.member);
     final b = await pair(withPort(offer.uri, proxy.port), 'Device B');
+    await approveNewDevice(a, b);
     final slot = await loginFakeAccount(a);
     await a.link.setDeviceAcl(b.link.manifest.value!.deviceId, [slot]);
     final sa = await openAccount(a, slot);

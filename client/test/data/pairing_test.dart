@@ -124,7 +124,15 @@ void main() {
     expect(parsed.vaultRoot, isNull);
 
     final root = Uint8List.fromList(List.filled(32, 5));
-    final withVault = withPairingVault(encoded, root);
+    // Older codes carried the root; they must still parse.
+    final withVault = encodePairingUri(PairingParams(
+      host: base.host,
+      port: base.port,
+      pairingId: base.pairingId,
+      secret: base.secret,
+      serverPublicKey: base.serverPublicKey,
+      vaultRoot: root,
+    ));
     expect(withVault, startsWith('zalos://pair?d='));
     expect(withVault.contains('&'), isFalse);
     final parsedWithVault = parsePairingUri(withVault);

@@ -157,6 +157,9 @@ const Map<String, String> stringsVi = {
   'or': 'hoặc',
   'pairAgain': 'Ghép nối lại',
   'pairCode': 'Mã ghép nối',
+  'pairConfirmBody':
+      'Máy chủ: {0}\nDấu vân tay khóa: {1}\n\nChỉ kết nối nếu đây đúng là máy chủ của bạn. Đối chiếu dấu vân tay với lệnh `zalos pair` hoặc mục Bảo mật trên thiết bị đã ghép nối.',
+  'pairConfirmTitle': 'Kết nối tới máy chủ này?',
   'pairErrExpired': 'Mã ghép nối đã hết hạn hoặc đã được dùng. Hãy tạo mã mới.',
   'pairErrInvalid': 'Đây không phải mã ghép nối zalos hợp lệ.',
   'pairErrKey': 'Khóa của máy chủ không khớp với mã ghép nối. Hãy kiểm tra lại địa chỉ máy chủ và tạo mã mới.',

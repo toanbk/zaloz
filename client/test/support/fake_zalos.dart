@@ -87,7 +87,10 @@ class FakeZalosApp implements ZalosApp {
     if (paired) _link.value = FakeServerLink(this, deviceName: 'MacBook của Thư', role: role, noAccounts: noAccounts);
   }
 
-  static const samplePairingUri = 'zalos://pair?h=zalos.tailnet.ts.net:8443&k=3f9ac1d27b5e&t=test-token';
+  // A well-formed code (host zalos.tailnet.ts.net:8443) so the pairing
+  // screen can show its server and key fingerprint before connecting.
+  static const samplePairingUri =
+      'zalos://pair?d=eyJob3N0IjoiemFsb3MudGFpbG5ldC50cy5uZXQiLCJwb3J0Ijo4NDQzLCJpZCI6IjNmOWFjMWQyN2I1ZSIsInNlY3JldCI6IkJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2MiLCJrZXkiOiJDUWtKQ1FrSkNRa0pDUWtKQ1FrSkNRa0pDUWtKQ1FrSkNRa0pDUWtKQ1FrIn0';
   static const sampleRecoveryCode = 'ZLS1-7K2M-Q9XD-4TTP-HW3C-8NVA-R6JE-B5YU';
 
   final Duration latency;

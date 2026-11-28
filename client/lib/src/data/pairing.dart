@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 
 import '../domain/services.dart';
@@ -62,18 +63,13 @@ String encodePairingUri(PairingParams params) {
   return 'zalos://pair?d=$encoded';
 }
 
-/// Embeds [vaultRoot] into an existing pairing URI and returns it in the
-/// canonical base64url `zalos://pair?d=...` form.
-String withPairingVault(String uri, Uint8List vaultRoot) {
-  final parsed = parsePairingUri(uri);
-  return encodePairingUri(PairingParams(
-    host: parsed.host,
-    port: parsed.port,
-    pairingId: parsed.pairingId,
-    secret: parsed.secret,
-    serverPublicKey: parsed.serverPublicKey,
-    vaultRoot: vaultRoot,
-  ));
+/// Short, comparable fingerprint of a server static key: the first 16 bytes
+/// of SHA-256 as hex in groups of 4. Same format as the Rust vault
+/// `fingerprint`, which the server prints in `zalos pair` and the app shows
+/// under Security.
+String serverKeyFingerprint(Uint8List publicKey) {
+  final hex = sha256.convert(publicKey).bytes.take(16).map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+  return [for (var i = 0; i < hex.length; i += 4) hex.substring(i, i + 4)].join(' ');
 }
 
 PairingParams _validateParams({

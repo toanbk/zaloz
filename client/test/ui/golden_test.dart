@@ -30,6 +30,7 @@ final _specs = <_Spec>[
     h.app.pairError = const PairingException('Could not reach the server at zalos.tailnet.ts.net:8443.', code: PairingErrorCode.unreachable, detail: 'zalos.tailnet.ts.net:8443');
     await t.enterText(byKey('pairUri'), FakeZalosApp.samplePairingUri);
     await tapKey(t, 'pairConnect');
+    await tapKey(t, 'confirmOk', scroll: false);
   }, app: () => FakeZalosApp(paired: false)),
   _Spec('threads', (t, h, w) async {}),
   _Spec('threads_loading', (t, h, w) async {}, app: () => FakeZalosApp(empty: true, latency: const Duration(seconds: 1))),

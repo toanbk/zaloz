@@ -157,6 +157,9 @@ const Map<String, String> stringsEn = {
   'or': 'or',
   'pairAgain': 'Pair again',
   'pairCode': 'Pairing code',
+  'pairConfirmBody':
+      'Server: {0}\nKey fingerprint: {1}\n\nOnly connect if this is your own server. Compare the fingerprint with `zalos pair` or Security on a device that is already paired.',
+  'pairConfirmTitle': 'Connect to this server?',
   'pairErrExpired': 'This pairing code expired or was already used. Create a new one.',
   'pairErrInvalid': 'This is not a valid zalos pairing code.',
   'pairErrKey': 'The server key does not match the pairing code. Check the server address and create a new code.',

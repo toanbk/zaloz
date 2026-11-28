@@ -2,11 +2,13 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../data/pairing.dart';
 import '../../domain/services.dart';
 import '../components/basics.dart';
 import '../components/fields.dart';
 import '../components/motion.dart';
 import '../components/onboarding.dart';
+import '../components/overlays.dart';
 import '../components/pressable.dart';
 import '../l10n/strings.dart';
 import '../platform/services.dart';
@@ -99,11 +101,31 @@ class _PairingScreenState extends ConsumerState<PairingScreen> {
   Future<void> _pair(String uri) async {
     final value = uri.trim();
     if (_busy || !isPairingUri(value)) return;
+    final s = context.s;
+    // Show which server this code points at before connecting, so a code
+    // from someone else's server is not paired by a single scan.
+    final PairingParams params;
+    try {
+      params = parsePairingUri(value);
+    } catch (e) {
+      setState(() => _error = pairingErrorText(s, e));
+      return;
+    }
+    final ok = await zConfirm(
+      context,
+      title: s.t('pairConfirmTitle'),
+      message: s.t('pairConfirmBody', [
+        '${params.host}:${params.port}',
+        serverKeyFingerprint(params.serverPublicKey),
+      ]),
+      confirmLabel: s.t('connect'),
+      danger: false,
+    );
+    if (!ok || !mounted) return;
     setState(() {
       _busy = true;
       _error = null;
     });
-    final s = context.s;
     final fallback = s.t(ref.read(platformProvider).defaultDeviceNameKey);
     final name = _name.text.trim().isEmpty ? fallback : _name.text.trim();
     try {

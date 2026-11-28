@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:zalos/src/data/key_store.dart';
+import 'package:zalos/src/data/pairing.dart';
 import 'package:zalos/src/data/protocol/noise_channel.dart';
 import 'package:zalos/src/data/real_app.dart';
 import 'package:zalos/src/domain/models.dart';
@@ -284,7 +285,27 @@ Future<AccountSession> openAccount(Device device, String slot) async {
   return session;
 }
 
-String withPort(String uri, int port) => uri.replaceFirst(RegExp(r'port=\d+'), 'port=$port');
+/// Re-encodes a pairing uri with some fields replaced. Pairing codes are a
+/// single base64url payload, so fields cannot be swapped by string edits.
+String rewritePairingUri(
+  String uri, {
+  int? port,
+  String? pairingId,
+  List<int>? secret,
+  List<int>? vaultRoot,
+}) {
+  final p = parsePairingUri(uri);
+  return encodePairingUri(PairingParams(
+    host: p.host,
+    port: port ?? p.port,
+    pairingId: pairingId ?? p.pairingId,
+    secret: secret == null ? p.secret : Uint8List.fromList(secret),
+    serverPublicKey: p.serverPublicKey,
+    vaultRoot: vaultRoot == null ? p.vaultRoot : Uint8List.fromList(vaultRoot),
+  ));
+}
+
+String withPort(String uri, int port) => rewritePairingUri(uri, port: port);
 
 Uint8List patternBytes(int length) {
   final out = Uint8List(length);
