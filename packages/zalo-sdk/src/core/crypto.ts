@@ -244,16 +244,28 @@ export interface WsEnvelope {
  * - `2`: URL-decode -> base64 -> AES-GCM (iv[0..16], aad[16..32], ct+tag[32..]) -> zlib inflate
  * - `3`: URL-decode -> base64 -> AES-GCM (raw UTF-8)
  */
+// Upper bound for one decompressed WebSocket envelope. Real Zalo frames are
+// far smaller; the cap stops a decompression bomb from exhausting memory.
+export const MAX_WS_INFLATED_BYTES = 16 * 1024 * 1024;
+const INFLATE_OPTS = { maxOutputLength: MAX_WS_INFLATED_BYTES };
+
+function isTooLarge(e: unknown): boolean {
+  return (e as { code?: string }).code === "ERR_BUFFER_TOO_LARGE" || e instanceof RangeError;
+}
+
 function decompressWsPlaintext(plaintext: Buffer): Buffer {
   if (plaintext.length === 0) return plaintext;
   try {
-    return inflateSync(plaintext);
-  } catch {
+    return inflateSync(plaintext, INFLATE_OPTS);
+  } catch (e) {
+    if (isTooLarge(e)) {
+      throw new ZaloCryptoError("WebSocket frame exceeds the decompressed size limit");
+    }
     if (plaintext[0] === 0x1f && plaintext[1] === 0x8b) {
-      return gunzipSync(plaintext);
+      return gunzipSync(plaintext, INFLATE_OPTS);
     }
     try {
-      return inflateRawSync(plaintext);
+      return inflateRawSync(plaintext, INFLATE_OPTS);
     } catch {
       const trimmed = plaintext.toString("utf8").trimStart();
       if (trimmed.startsWith("{") || trimmed.startsWith("[")) {

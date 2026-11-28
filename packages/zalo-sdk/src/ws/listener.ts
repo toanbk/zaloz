@@ -118,6 +118,9 @@ export class ZaloListener extends EventEmitter {
         "User-Agent": this.ctx.userAgent,
         Origin: this.ctx.profile.wsOrigin,
       },
+      // Below the ws default of 100 MiB; inbound frames are small JSON
+      // envelopes and are further capped after decompression.
+      maxPayload: 8 * 1024 * 1024,
     });
     ws.binaryType = "arraybuffer";
     this.ws = ws;

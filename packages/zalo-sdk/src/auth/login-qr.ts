@@ -1,4 +1,4 @@
-import { writeFile } from "node:fs/promises";
+import { chmod, writeFile } from "node:fs/promises";
 import type { ZaloContext, ZaloCredentials } from "../core/context.ts";
 import { computeSignKey, ParamsEncryptor } from "../core/crypto.ts";
 import { ZaloApiError } from "../core/errors.ts";
@@ -6,6 +6,13 @@ import type { ZaloHttpClient } from "../core/http.ts";
 import { LoginQRCallbackEventType } from "../models/enums.ts";
 import type { LoginQRCallbackEvent } from "../models/events.ts";
 import { getServerInfo, loginWithCookie } from "./login.ts";
+
+// The QR image is a live login token: write it owner-only (chmod also
+// covers a file left over from an earlier run).
+async function writeQrFile(path: string, data: Buffer): Promise<void> {
+  await writeFile(path, data, { mode: 0o600 });
+  await chmod(path, 0o600);
+}
 
 export interface LoginQRCallbacks {
   (event: LoginQRCallbackEvent): void;
@@ -123,7 +130,7 @@ export async function loginQRWeb(
         actions: {
           saveToFile: async (qrPath = options.qrPath ?? "qr.png") => {
             const base64 = image.replace(/^data:image\/\w+;base64,/, "");
-            await writeFile(qrPath, Buffer.from(base64, "base64"));
+            await writeQrFile(qrPath, Buffer.from(base64, "base64"));
           },
           retry: () => {
             wantRetry = true;
@@ -393,7 +400,7 @@ export async function loginQRPc(
     data: { code: token_id, image: imageDataUri, options: {}, tokenId: token_id },
     actions: {
       saveToFile: async (qrPath = options.qrPath ?? "qr.png") => {
-        await writeFile(qrPath, Buffer.from(imageDataUri.replace(/^data:image\/\w+;base64,/, ""), "base64"));
+        await writeQrFile(qrPath, Buffer.from(imageDataUri.replace(/^data:image\/\w+;base64,/, ""), "base64"));
       },
       retry: () => {},
       abort: () => {
