@@ -1561,7 +1561,11 @@ export class ZcaGateway implements ZaloGateway {
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private creds: Credentials;
   private factory: (creds: Credentials) => Promise<API>;
-  private requestOldOnConnect = true;
+  // Offline backlog paging: after each old_messages batch the next page is
+  // requested with the oldest msgId seen, up to this many pages per thread
+  // type, spaced out like the rest of our Zalo traffic.
+  private oldPageMax = 20;
+  private oldPageDelayMs = 500;
   // Serialized cookie jar last handed to the manager; a differing live
   // jar means Zalo rotated a cookie.
   private cookieSnapshot = "";
@@ -1724,18 +1728,61 @@ export class ZcaGateway implements ZaloGateway {
 
   private bindListener(api: API) {
     const l = api.listener;
+    // Per-listener paging state, so a reconnect or a newer api never
+    // continues an older listener's walk.
+    const oldPaging = new Map<
+      ZThreadType,
+      { pages: number; messages: number; lastId: string | null; seen: Set<string> }
+    >();
+    const startOldPaging = (type: ZThreadType) => {
+      oldPaging.set(type, { pages: 1, messages: 0, lastId: null, seen: new Set() });
+      l.requestOldMessages(type);
+    };
+    const continueOldPaging = (type: ZThreadType, batch: Message[]) => {
+      const st = oldPaging.get(type);
+      if (st === undefined) return;
+      let fresh = 0;
+      let oldest: Message | undefined;
+      for (const m of batch) {
+        if (!st.seen.has(m.id)) {
+          st.seen.add(m.id);
+          fresh++;
+        }
+        if (oldest === undefined || m.ts < oldest.ts) oldest = m;
+      }
+      st.messages += fresh;
+      const done =
+        fresh === 0 ||
+        oldest === undefined ||
+        oldest.id === st.lastId ||
+        st.pages >= this.oldPageMax;
+      if (done) {
+        oldPaging.delete(type);
+        console.log(
+          `[zca] offline backlog ${fromZType(type)}: ${st.pages} page(s), ${st.messages} message(s)`,
+        );
+        return;
+      }
+      st.pages++;
+      st.lastId = oldest!.id;
+      const lastId = st.lastId;
+      setTimeout(() => {
+        if (this.stopped || this.api !== api || oldPaging.get(type) !== st) return;
+        l.requestOldMessages(type, lastId);
+      }, this.oldPageDelayMs);
+    };
     // listener.start({retryOnClose: false}) is the default: the built-in
     // retry is off, so our own backoff owns reconnect timing entirely.
     l.on("connected", () => {
       this.setStatus("online");
-      if (this.requestOldOnConnect) {
-        // old_messages/old_reactions are only emitted on request.
-        this.requestOldOnConnect = false;
-        l.requestOldMessages(ZThreadType.User);
-        l.requestOldMessages(ZThreadType.Group);
-        l.requestOldReactions(ZThreadType.User);
-        l.requestOldReactions(ZThreadType.Group);
-      }
+      // old_messages/old_reactions are only emitted on request. Ask on
+      // every connect, not just the first: a reconnect after a dropped
+      // socket is exactly when messages were missed. Replays are safe,
+      // since ingest skips known msg/cli ids and reactions are idempotent.
+      startOldPaging(ZThreadType.User);
+      startOldPaging(ZThreadType.Group);
+      l.requestOldReactions(ZThreadType.User);
+      l.requestOldReactions(ZThreadType.Group);
     });
     const onDown = (code: CloseReason) => {
       try {
@@ -1796,8 +1843,9 @@ export class ZcaGateway implements ZaloGateway {
         ).catch(() => {});
       }
     });
-    l.on("old_messages", (msgs: ZcaEventMessage[]) => {
+    l.on("old_messages", (msgs: ZcaEventMessage[], type: ZThreadType) => {
       const out = msgs.map(normalizeZcaMessage);
+      continueOldPaging(type, out);
       void this.enrichInboundStickers(api, out).then(() =>
         this.emit("history", out),
       );
