@@ -165,6 +165,7 @@ void main() {
     expect(byKey('meZaloSettings'), findsNothing);
     expect(byKey('meBlockedUsers'), findsNothing);
     expect(byKey('meBusinessTools'), findsNothing);
+    expect(byKey('mePhoneSyncAll'), findsNothing);
 
     await tapKey(tester, 'railTab-messages', scroll: false);
     await openThreadByKey(tester, 'u01');
@@ -202,6 +203,51 @@ void main() {
     await settle(tester);
     expect(find.textContaining('87'), findsWidgets);
 
+    await drain(tester);
+  });
+
+  testWidgets('Me tab syncs every chat from the phone with k/n confirmations', (tester) async {
+    final h = await pumpZalos(tester, size: expanded);
+    await tapKey(tester, 'railTab-me', scroll: false);
+    await tester.scrollUntilVisible(byKey('mePhoneSyncAll'), 200, scrollable: find.descendant(of: byKey('meList'), matching: find.byType(Scrollable)));
+
+    await tapKey(tester, 'mePhoneSyncAll', scroll: true);
+    expect(h.main.phoneSyncAllStarts, 1);
+
+    PhoneSyncAllEvent ev(PhoneSyncStatus status, {int step = 2, int received = 0, int added = 0, int threads = 0}) =>
+        PhoneSyncAllEvent(status: status, step: step, steps: 3, conversations: 43, received: received, added: added, threads: threads);
+    h.main.emitPhoneSyncAll(ev(PhoneSyncStatus.waitingConfirm));
+    await settle(tester);
+    expect(find.textContaining('2/3'), findsOneWidget);
+    h.main.emitPhoneSyncAll(ev(PhoneSyncStatus.receiving, received: 640));
+    await settle(tester);
+    expect(find.textContaining('640'), findsOneWidget);
+
+    // Leaving the tab and coming back keeps the progress.
+    await tapKey(tester, 'railTab-messages', scroll: false);
+    await tapKey(tester, 'railTab-me', scroll: false);
+    await tester.scrollUntilVisible(byKey('mePhoneSyncAll'), 200, scrollable: find.descendant(of: byKey('meList'), matching: find.byType(Scrollable)));
+    expect(find.textContaining('640'), findsOneWidget);
+
+    // A tap while running cancels; it does not start a second sync.
+    await tapKey(tester, 'mePhoneSyncAll', scroll: true);
+    expect(h.main.phoneSyncCancels, 1);
+    expect(h.main.phoneSyncAllStarts, 1);
+
+    h.main.emitPhoneSyncAll(ev(PhoneSyncStatus.done, step: 3, received: 700, added: 512, threads: 21));
+    await settle(tester);
+    expect(find.textContaining('512'), findsWidgets);
+    expect(find.textContaining('2/3'), findsNothing);
+
+    await drain(tester);
+  });
+
+  testWidgets('Me tab hides full phone sync without the capability', (tester) async {
+    final h = await pumpZalos(tester, size: expanded);
+    h.app.fakeLink.setCapabilities('main', AccountCapability.values.toSet()..remove(AccountCapability.phoneSyncAll));
+    await settle(tester);
+    await tapKey(tester, 'railTab-me', scroll: false);
+    expect(byKey('mePhoneSyncAll'), findsNothing);
     await drain(tester);
   });
 

@@ -30,7 +30,9 @@ export const SYNC_MSG_TYPES: Readonly<Record<number, string>> = {
 
 export interface SyncIdMap {
   selfUid: string;
-  peerUid: string;
+  // Peer uid of a 1-1 thread, or the group id of a group thread.
+  threadId: string;
+  isGroup?: boolean;
   // Global id -> uid; undefined when unknown.
   uidOf(globalId: string): string | undefined;
 }
@@ -134,7 +136,9 @@ export function syncMessageToTMessage(
     cliMsgId: m.clientId,
     msgType,
     uidFrom: from,
-    idTo: isSelf ? ids.peerUid : ids.selfUid,
+    // As in Zalo Web: a group message is addressed to the group; a 1-1
+    // message to the other party.
+    idTo: ids.isGroup === true || isSelf ? ids.threadId : ids.selfUid,
     dName: "",
     ts: String(m.timestamp),
     notify: "1",

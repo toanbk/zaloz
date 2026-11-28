@@ -263,6 +263,54 @@ export function decodeMessageChunk(buf: Uint8Array): SyncMessageChunk {
   return chunk;
 }
 
+export const SyncConversationType = { OneOne: 1, Group: 2 } as const;
+
+// `Sync2.Conversation.Conversation`: one row of the phone's conversation list.
+export interface SyncConversation {
+  // Global id of the peer or group.
+  convId: string;
+  convType: number;
+  respondedByMe: boolean;
+  lastTs: number;
+  lastGlobalId: string;
+  lastClientId: string;
+}
+
+export interface SyncConversationChunk {
+  platform: number;
+  conversations: SyncConversation[];
+}
+
+// Decodes one decrypted, decompressed conversation-list chunk.
+export function decodeConversationChunk(buf: Uint8Array): SyncConversationChunk {
+  const chunk: SyncConversationChunk = { platform: 0, conversations: [] };
+  for (const f of fields(buf)) {
+    if (f.no === 1) chunk.platform = int32Of(f);
+    else if (f.no === 2) {
+      const c: SyncConversation = {
+        convId: "",
+        convType: 0,
+        respondedByMe: false,
+        lastTs: 0,
+        lastGlobalId: "0",
+        lastClientId: "0",
+      };
+      for (const g of fields(bytesOf(f))) {
+        switch (g.no) {
+          case 1: c.convId = strOf(g); break;
+          case 2: c.convType = int32Of(g); break;
+          case 3: c.respondedByMe = bigOf(g) !== 0n; break;
+          case 4: c.lastTs = Number(bigOf(g)); break;
+          case 5: c.lastGlobalId = u64StrOf(g); break;
+          case 6: c.lastClientId = u64StrOf(g); break;
+        }
+      }
+      chunk.conversations.push(c);
+    }
+  }
+  return chunk;
+}
+
 // Splits a downloaded batch file into its chunks: repeated
 // `[u32 little-endian length][chunk bytes]`.
 export function splitBatchChunks(file: Uint8Array): Uint8Array[] {

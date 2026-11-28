@@ -2,7 +2,10 @@ import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import {
   buildHistorySyncPayload,
+  decodeConversationChunk,
   decodeMessageChunk,
+  groupPartition,
+  syncWindowStart,
   loadSyncCrypto,
   newSyncId,
   oneOnePartition,
@@ -44,7 +47,7 @@ const SELF = "100";
 const PEER = "200";
 const ids: SyncIdMap = {
   selfUid: SELF,
-  peerUid: PEER,
+  threadId: PEER,
   uidOf: (g) => ({ gSelf: SELF, gPeer: PEER })[g],
 };
 
@@ -88,6 +91,17 @@ describe("sync proto", () => {
     expect(() => decodeMessageChunk(new Uint8Array([0x12, 0x05, 0x01]))).toThrow();
   });
 
+  test("decodes the conversation list", () => {
+    const one = msg([1, "gPeer"], [2, 1], [3, 1], [4, 1764300000000n], [5, 99n], [6, 7n]);
+    const grp = msg([1, "gGroup"], [2, 2], [4, 1764200000000n]);
+    const c = decodeConversationChunk(msg([1, 1], [2, one], [2, grp]));
+    expect(c.platform).toBe(1);
+    expect(c.conversations).toEqual([
+      { convId: "gPeer", convType: 1, respondedByMe: true, lastTs: 1764300000000, lastGlobalId: "99", lastClientId: "7" },
+      { convId: "gGroup", convType: 2, respondedByMe: false, lastTs: 1764200000000, lastGlobalId: "0", lastClientId: "0" },
+    ]);
+  });
+
   test("splits length-prefixed batch chunks", () => {
     const file = new Uint8Array([2, 0, 0, 0, 9, 8, 1, 0, 0, 0, 7]);
     const parts = splitBatchChunks(file);
@@ -124,6 +138,24 @@ describe("sync protocol", () => {
       ussidx: 0,
     });
     expect(newSyncId()).toMatch(/^[A-Za-z0-9_-]{32}$/);
+  });
+
+  test("builds a conversation-list request and the sync window", () => {
+    const p = buildHistorySyncPayload({
+      syncId: "s",
+      ikPublic: new Uint8Array([1]),
+      ekPublic: new Uint8Array([2]),
+      deviceName: "d",
+      type: "conversation",
+      priority: 1,
+      ussidx: 0,
+      queries: [{ partition: "", from: 1, to: Number.MAX_SAFE_INTEGER, limit: 2147483647 }],
+    }) as { req: { type: string; priority: number } };
+    expect(p.req.type).toBe("conversation");
+    expect(p.req.priority).toBe(1);
+    expect(groupPartition("g")).toBe("group/g");
+    const start = new Date(syncWindowStart(new Date(2026, 10, 28, 22, 30)));
+    expect([start.getFullYear(), start.getMonth(), start.getDate(), start.getHours(), start.getMinutes()]).toEqual([2026, 10, 14, 0, 0]);
   });
 
   test("parses transfer_sync2 controls", () => {
@@ -220,6 +252,16 @@ describe("sync convert", () => {
     expect(r.data.quote?.ownerId).toBe(SELF);
     expect(r.data.mentions?.[0]?.uid).toBe(SELF);
     expect(r.data.ttl).toBe(60000);
+  });
+
+  test("group messages are addressed to the group", () => {
+    const gids: SyncIdMap = { ...ids, threadId: "g9", isGroup: true };
+    const fromPeer = syncMessageToTMessage(base, gids)!;
+    expect(fromPeer.isSelf).toBe(false);
+    expect(fromPeer.data).toMatchObject({ uidFrom: PEER, idTo: "g9" });
+    const fromSelf = syncMessageToTMessage({ ...base, senderId: "gSelf" }, gids)!;
+    expect(fromSelf.isSelf).toBe(true);
+    expect(fromSelf.data.idTo).toBe("g9");
   });
 
   test("drops unknown types and unknown senders", () => {

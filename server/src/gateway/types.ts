@@ -676,6 +676,28 @@ export type PhoneSyncResult = {
   messages: number;
 };
 
+// Full-account sync: request `step` of `steps` (the first is the
+// conversation list; `steps` is known once the list arrived).
+export type PhoneSyncAllProgress = {
+  status: PhoneSyncStatus;
+  step: number;
+  steps: number;
+  // Conversations that will be synced.
+  conversations: number;
+};
+
+export type PhoneSyncAllHooks = {
+  onProgress(p: PhoneSyncAllProgress): void;
+  // Messages of any 1-1 or group thread.
+  onMessages(messages: Message[]): void;
+};
+
+export type PhoneSyncAllResult = {
+  status: PhoneSyncTerminal;
+  conversations: number;
+  messages: number;
+};
+
 export type GatewayEvents = {
   message: [message: Message];
   typing: [t: { threadId: string; threadType: ThreadType; userId: string }];
@@ -1035,6 +1057,13 @@ export interface ZaloGateway {
     hooks: PhoneSyncHooks,
     signal: AbortSignal,
   ): Promise<PhoneSyncResult>;
+  // Pulls the last 14 days of every 1-1 and group conversation from the
+  // phone, as Zalo Web's manual sync does; the user confirms each request
+  // on the phone. Same contract as syncPhoneHistory.
+  syncPhoneAll?(
+    hooks: PhoneSyncAllHooks,
+    signal: AbortSignal,
+  ): Promise<PhoneSyncAllResult>;
   userInfo(uids: string[]): Promise<UserInfo[]>;
   // Full-size profile avatar url (zca getFullAvatar). Optional: kinds
   // without it leave it undefined.

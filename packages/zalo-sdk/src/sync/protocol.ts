@@ -37,6 +37,27 @@ export const SYNC_TYPE_FULL = 0;
 // Batch size the web client asks for (messages per uploaded batch).
 export const SYNC_DEFAULT_BATCH_SIZE = 2000;
 
+// Request priority (Zalo Web's TaskPriority): the conversation list uses
+// Normal, the remaining messages of a full sync use Low.
+export const SyncPriority = { High: 0, Normal: 1, Low: 2 } as const;
+// What Zalo Web sends for "no limit".
+export const SYNC_LIMIT_UNLIMITED = 2147483647;
+// Zalo Web splits message queries into requests of at most this many.
+export const SYNC_MAX_QUERIES = 30;
+// Default manual sync window (days back from today's midnight).
+export const SYNC_WINDOW_DAYS = 14;
+
+export type SyncDatabase = "message" | "conversation";
+
+// 00:00 local time of the day `days` before `now`, as Zalo Web computes the
+// start of a manual sync window.
+export function syncWindowStart(now: Date = new Date(), days = SYNC_WINDOW_DAYS): number {
+  const d = new Date(now.getTime());
+  d.setHours(0, 0, 0, 0);
+  d.setDate(d.getDate() - days);
+  return d.getTime();
+}
+
 export interface HistorySyncQuery {
   // `oneone/<globalId>` or `group/<globalId>`.
   partition: string;
@@ -52,6 +73,8 @@ export interface HistorySyncRequest {
   ekPublic: Uint8Array;
   deviceName: string;
   queries: HistorySyncQuery[];
+  // Database the queries read; defaults to "message".
+  type?: SyncDatabase;
   // Index of this request within the user's sync session.
   ussidx?: number;
   priority?: number;
@@ -71,8 +94,8 @@ export function buildHistorySyncPayload(r: HistorySyncRequest): Record<string, u
     tempKey: "",
     deviceName: r.deviceName,
     req: {
-      type: "message",
-      priority: r.priority ?? 1,
+      type: r.type ?? "message",
+      priority: r.priority ?? SyncPriority.Normal,
       batchSize: r.batchSize ?? SYNC_DEFAULT_BATCH_SIZE,
       queries: r.queries.map((q) => ({
         partition: q.partition,
@@ -88,6 +111,10 @@ export function buildHistorySyncPayload(r: HistorySyncRequest): Record<string, u
 
 export function oneOnePartition(globalId: string): string {
   return `oneone/${globalId}`;
+}
+
+export function groupPartition(globalId: string): string {
+  return `group/${globalId}`;
 }
 
 // 32 url-safe random characters, the shape the web client uses.

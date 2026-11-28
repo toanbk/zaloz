@@ -215,6 +215,7 @@ class RealAccountSession implements AccountSession {
   final Map<String, _MessageList> _lists = {};
   final StreamController<TypingEvent> _typing = StreamController<TypingEvent>.broadcast();
   final StreamController<PhoneSyncEvent> _phoneSync = StreamController<PhoneSyncEvent>.broadcast();
+  final StreamController<PhoneSyncAllEvent> _phoneSyncAll = StreamController<PhoneSyncAllEvent>.broadcast();
   final StreamController<BoardUpdateEvent> _boardUpdates = StreamController<BoardUpdateEvent>.broadcast();
   final StreamController<Map<String, dynamic>> _callMediaIce = StreamController<Map<String, dynamic>>.broadcast();
   final ValueNotifier<ActiveCall?> _activeCall = ValueNotifier<ActiveCall?>(null);
@@ -250,6 +251,18 @@ class RealAccountSession implements AccountSession {
   @override
   Future<void> startPhoneSync(String threadId) async {
     await _channel.request('sync.phoneHistory', {'threadId': threadId});
+  }
+
+  @override
+  Stream<PhoneSyncAllEvent> get phoneSyncAll => _phoneSyncAll.stream;
+
+  @override
+  PhoneSyncAllEvent? get lastPhoneSyncAll => _lastPhoneSyncAll;
+  PhoneSyncAllEvent? _lastPhoneSyncAll;
+
+  @override
+  Future<void> startPhoneSyncAll() async {
+    await _channel.request('sync.phoneAll');
   }
 
   @override
@@ -437,6 +450,17 @@ class RealAccountSession implements AccountSession {
           unawaited(reloadMessages(sync.threadId, ThreadType.user));
         }
         if (!_phoneSync.isClosed) _phoneSync.add(sync);
+      case 'history.phoneSyncAll':
+        final sync = phoneSyncAllEventFromJson(event.data);
+        _lastPhoneSyncAll = sync;
+        // Threads arrive as thread updates; loaded lists re-read their pages,
+        // also when a later request was declined after earlier ones stored.
+        if (sync.status.isFinal && sync.added > 0) {
+          for (final list in _lists.values.toList()) {
+            unawaited(reloadMessages(list.threadId, list.type));
+          }
+        }
+        if (!_phoneSyncAll.isClosed) _phoneSyncAll.add(sync);
       case 'board.updated':
         if (!_boardUpdates.isClosed) _boardUpdates.add(boardUpdateEventFromJson(event.data));
       case 'call.incoming':
@@ -2230,6 +2254,7 @@ class RealAccountSession implements AccountSession {
     _mediaQueue.clear();
     unawaited(_typing.close());
     unawaited(_phoneSync.close());
+    unawaited(_phoneSyncAll.close());
     unawaited(_boardUpdates.close());
     unawaited(_callMediaIce.close());
     _activeCall.dispose();

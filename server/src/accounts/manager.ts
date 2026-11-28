@@ -6,6 +6,7 @@ import { logSafeError } from "../security/audit.ts";
 import { AUTO_DELETE_TTLS } from "../gateway/types.ts";
 import { CallManager } from "./call_manager.ts";
 import type {
+  PhoneSyncAllProgress,
   PhoneSyncStatus,
   ArchivedChatList,
   AutoDeleteChat,
@@ -2128,6 +2129,9 @@ export class AccountManager {
           {
             onStatus: report,
             onMessages: (messages) => {
+              // A download in flight can finish after a cancel or after the
+              // account was removed; nothing may be written then.
+              if (ctl.signal.aborted) return;
               let n = 0;
               for (const m of messages) {
                 if (m.threadId !== threadId || m.threadType !== "user") continue;
@@ -2149,6 +2153,75 @@ export class AccountManager {
       }
     })();
     this.phoneSyncs.set(slot, { threadId, ctl, done });
+    return { started: true };
+  }
+
+  // Full-account phone sync (last 14 days of every 1-1 and group thread).
+  // Shares the one-sync-per-slot lock and cancel with startPhoneSync.
+  // Progress is broadcast as `history.phoneSyncAll`: request `step` of
+  // `steps`, messages received and newly stored, threads touched.
+  startPhoneSyncAll(slot: string): { started: true } {
+    const gw = this.gateway(slot);
+    if (gw.syncPhoneAll === undefined) {
+      throw new RpcError("not_supported", "phone sync unavailable");
+    }
+    if (this.phoneSyncs.has(slot)) {
+      throw new RpcError("conflict", "a phone sync is already running");
+    }
+    const sync = gw.syncPhoneAll.bind(gw);
+    const ctl = new AbortController();
+    let last: PhoneSyncAllProgress = {
+      status: "requested",
+      step: 1,
+      steps: 1,
+      conversations: 0,
+    };
+    let received = 0;
+    let added = 0;
+    const touched = new Set<string>();
+    const report = (p: PhoneSyncAllProgress = last) => {
+      last = p;
+      this.tunnel.broadcastAccount(slot, "history.phoneSyncAll", {
+        ...p,
+        received,
+        added,
+        threads: touched.size,
+      });
+    };
+    const done = (async () => {
+      try {
+        await sync(
+          {
+            onProgress: report,
+            onMessages: (messages) => {
+              // As in startPhoneSync: no writes after a cancel or removal.
+              if (ctl.signal.aborted) return;
+              const updated = new Map<string, ThreadType>();
+              for (const m of messages) {
+                received++;
+                if (this.ingestHistory(slot, m, { unread: false })) {
+                  added++;
+                  updated.set(m.threadId, m.threadType);
+                }
+              }
+              for (const [threadId, type] of updated) {
+                touched.add(`${type}:${threadId}`);
+                this.threadUpdated(slot, threadId, type);
+              }
+              report();
+            },
+          },
+          ctl.signal,
+        );
+      } catch (e) {
+        logSafeError("phone sync", e);
+        report({ ...last, status: "failed" });
+      } finally {
+        if (added > 0) this.store.checkpoint();
+        this.phoneSyncs.delete(slot);
+      }
+    })();
+    this.phoneSyncs.set(slot, { threadId: "", ctl, done });
     return { started: true };
   }
 

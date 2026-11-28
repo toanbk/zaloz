@@ -152,6 +152,16 @@ abstract class AccountSession {
   /// user confirms on the phone and progress arrives on [phoneSync].
   Future<void> startPhoneSync(String threadId);
 
+  /// Progress of full-account phone syncs (`history.phoneSyncAll`).
+  Stream<PhoneSyncAllEvent> get phoneSyncAll;
+
+  /// Latest [phoneSyncAll] event, so a view opened mid-sync shows progress.
+  PhoneSyncAllEvent? get lastPhoneSyncAll;
+
+  /// Asks the phone for the last 14 days of every conversation; progress
+  /// arrives on [phoneSyncAll]. Shares [cancelPhoneSync] with the 1-1 sync.
+  Future<void> startPhoneSyncAll();
+
   /// Stops the running phone sync, if any.
   Future<void> cancelPhoneSync();
 

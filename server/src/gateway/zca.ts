@@ -61,13 +61,20 @@ import {
 import { tmpdir } from "node:os";
 import { join, basename } from "node:path";
 import { assertPublicUrl, fetchGuardedBytes, pinnedFetch } from "../media.ts";
-import { runPhoneSync } from "./phone-sync.ts";
+import {
+  runFullPhoneSync,
+  runPhoneSync,
+  type SyncTransport,
+  type ToMessage,
+} from "./phone-sync.ts";
 import { sharedSyncCrypto } from "./sync-wasm.ts";
 import { logSafeError } from "../security/audit.ts";
 import { mockGatewayFetch } from "./mock.ts";
 import { OaGateway } from "./oa.ts";
 import { AUTO_DELETE_TTLS } from "./types.ts";
 import type {
+  PhoneSyncAllHooks,
+  PhoneSyncAllResult,
   PhoneSyncHooks,
   PhoneSyncRequest,
   PhoneSyncResult,
@@ -1436,6 +1443,17 @@ export async function enrichStickerUrl(
 // Serialize outgoing Zalo calls: one at a time, >= 300 ms apart.
 // "<Browser> - <OS>", the device label Zalo Web sends with a sync request
 // and the phone shows when asking for confirmation.
+// getGroupInfo takes up to this many ids per call.
+const GROUP_INFO_BATCH = 50;
+
+const zcaSyncMessage: ToMessage = (m, threadId, isGroup) =>
+  normalizeZcaMessage({
+    type: isGroup ? ZThreadType.Group : ZThreadType.User,
+    threadId,
+    isSelf: m.isSelf,
+    data: m.data,
+  });
+
 export function syncDeviceName(ua: string): string {
   const browser = /Edg\//.test(ua)
     ? "Edge"
@@ -1584,6 +1602,7 @@ export class ZcaGateway implements ZaloGateway {
       "businessTools",
       "mediaStore",
       "phoneSync",
+      "phoneSyncAll",
       "e2ee",
     ];
   }
@@ -4344,8 +4363,96 @@ export class ZcaGateway implements ZaloGateway {
     const api = this.requireApi();
     const selfUid = this.self.uid;
     const peerUid = req.threadId;
-    const globalIds = await this.call(async () => {
-      const res = await api.getUserInfo([peerUid, selfUid]);
+    const globalIds = await this.profileGlobalIds([peerUid, selfUid]);
+    const peerGlobalId = globalIds.get(peerUid);
+    const selfGlobalId = globalIds.get(selfUid);
+    const transport =
+      peerGlobalId === undefined || selfGlobalId === undefined
+        ? null
+        : await this.syncTransport(api);
+    if (transport === null || peerGlobalId === undefined) {
+      hooks.onStatus("failed");
+      return { status: "failed", batches: 0, messages: 0 };
+    }
+    return runPhoneSync(
+      {
+        ...transport,
+        peerGlobalId,
+        ids: {
+          selfUid,
+          threadId: peerUid,
+          uidOf: (g) =>
+            g === selfGlobalId ? selfUid : g === peerGlobalId ? peerUid : undefined,
+        },
+        toMessage: zcaSyncMessage,
+      },
+      req,
+      hooks,
+      signal,
+    );
+  }
+
+  async syncPhoneAll(
+    hooks: PhoneSyncAllHooks,
+    signal: AbortSignal,
+  ): Promise<PhoneSyncAllResult> {
+    const api = this.requireApi();
+    const selfUid = this.self.uid;
+    const selfGlobalId = (await this.profileGlobalIds([selfUid])).get(selfUid);
+    const transport =
+      selfGlobalId === undefined ? null : await this.syncTransport(api);
+    if (transport === null || selfGlobalId === undefined) {
+      const status = "failed";
+      hooks.onProgress({ status, step: 1, steps: 1, conversations: 0 });
+      return { status, conversations: 0, messages: 0 };
+    }
+    return runFullPhoneSync(
+      {
+        ...transport,
+        selfUid,
+        selfGlobalId,
+        // Zalo Web's globalId -> uid lookup (`/api/gid/decrypt`).
+        mapUsers: (globalIds) =>
+          this.call(async () => {
+            const res = (await api.extras.decryptGroupId(globalIds)) as {
+              data?: Record<string, unknown>;
+            } | null;
+            const out = new Map<string, string>();
+            for (const [g, uid] of Object.entries(res?.data ?? {})) {
+              if (typeof uid === "string" && uid !== "") out.set(g, uid);
+            }
+            return out;
+          }),
+        // Group global ids come from group info, as in Zalo Web.
+        groupIds: async () => {
+          const all = await this.call(() => api.getAllGroups());
+          const ids = Object.keys(all.gridVerMap ?? {});
+          const out = new Map<string, string>();
+          for (let i = 0; i < ids.length; i += GROUP_INFO_BATCH) {
+            if (signal.aborted) break;
+            const info = await this.call(() =>
+              api.getGroupInfo(ids.slice(i, i + GROUP_INFO_BATCH)),
+            );
+            for (const [gid, g] of Object.entries(info.gridInfoMap ?? {})) {
+              if (typeof g?.globalId === "string" && g.globalId !== "") {
+                out.set(g.globalId, gid);
+              }
+            }
+          }
+          return out;
+        },
+        toMessage: zcaSyncMessage,
+      },
+      hooks,
+      signal,
+    );
+  }
+
+  // uid -> global id from user profiles.
+  private profileGlobalIds(uids: string[]): Promise<Map<string, string>> {
+    const api = this.requireApi();
+    return this.call(async () => {
+      const res = await api.getUserInfo(uids);
       const out = new Map<string, string>();
       const profiles = {
         ...(res.unchanged_profiles ?? {}),
@@ -4357,83 +4464,64 @@ export class ZcaGateway implements ZaloGateway {
       }
       return out;
     });
-    const peerGlobalId = globalIds.get(peerUid);
-    const selfGlobalId = globalIds.get(selfUid);
-    if (peerGlobalId === undefined || selfGlobalId === undefined) {
-      hooks.onStatus("failed");
-      return { status: "failed", batches: 0, messages: 0 };
-    }
+  }
+
+  // The WS and download side of a phone sync; null when Zalo's sync
+  // module cannot be loaded.
+  private async syncTransport(
+    api: API,
+  ): Promise<SyncTransport | null> {
     let crypto;
     try {
       crypto = await sharedSyncCrypto();
     } catch (e) {
       logSafeError("phone sync module", e);
-      hooks.onStatus("failed");
-      return { status: "failed", batches: 0, messages: 0 };
+      return null;
     }
     const l = api.listener;
     const ua = this.creds.userAgent || DEFAULT_UA;
-    return runPhoneSync(
-      {
-        crypto,
-        deviceName: syncDeviceName(ua),
-        peerGlobalId,
-        ids: {
-          selfUid,
-          peerUid,
-          uidOf: (g) =>
-            g === selfGlobalId ? selfUid : g === peerGlobalId ? peerUid : undefined,
-        },
-        sendRequest: async (payload) => {
-          // The response's error_code sits outside the data the request
-          // resolves with, so read it from the raw frame.
-          let code: unknown;
-          const onRaw = (f: { cmd?: number; data?: { error_code?: unknown } }) => {
-            if (f.cmd === 590) code = f.data?.error_code;
-          };
-          l.on("raw_frame", onRaw);
-          try {
-            await l.requestCommand(590, 0, { data: payload }, 15_000);
-          } finally {
-            l.off("raw_frame", onRaw);
-          }
-          if (typeof code === "number" && code !== 0) {
-            throw new Error(`sync request refused: ${code}`);
-          }
-        },
-        sendAck: async (syncId, reason) => {
-          await l.requestCommand(
-            591,
-            0,
-            { data: { syncId, toDevice: 0, reason } },
-            5_000,
-          );
-        },
-        subscribe: (handler) => {
-          const onControl = (item: unknown) => {
-            const e = parseSyncControl(item);
-            if (e !== null) handler(e);
-          };
-          l.on("control", onControl);
-          return () => void l.off("control", onControl);
-        },
-        // Presigned storage url: no cookies, through the SSRF guard.
-        download: async (url, maxBytes) =>
-          (await fetchGuardedBytes(url, () => ({ "User-Agent": ua }), maxBytes))
-            .data,
-        decompress: (data) => new Uint8Array(Bun.zstdDecompressSync(data)),
-        toMessage: (m, threadId) =>
-          normalizeZcaMessage({
-            type: ZThreadType.User,
-            threadId,
-            isSelf: m.isSelf,
-            data: m.data,
-          }),
+    return {
+      crypto,
+      deviceName: syncDeviceName(ua),
+      sendRequest: async (payload) => {
+        // The response's error_code sits outside the data the request
+        // resolves with, so read it from the raw frame.
+        let code: unknown;
+        const onRaw = (f: { cmd?: number; data?: { error_code?: unknown } }) => {
+          if (f.cmd === 590) code = f.data?.error_code;
+        };
+        l.on("raw_frame", onRaw);
+        try {
+          await l.requestCommand(590, 0, { data: payload }, 15_000);
+        } finally {
+          l.off("raw_frame", onRaw);
+        }
+        if (typeof code === "number" && code !== 0) {
+          throw new Error(`sync request refused: ${code}`);
+        }
       },
-      req,
-      hooks,
-      signal,
-    );
+      sendAck: async (syncId, reason) => {
+        await l.requestCommand(
+          591,
+          0,
+          { data: { syncId, toDevice: 0, reason } },
+          5_000,
+        );
+      },
+      subscribe: (handler) => {
+        const onControl = (item: unknown) => {
+          const e = parseSyncControl(item);
+          if (e !== null) handler(e);
+        };
+        l.on("control", onControl);
+        return () => void l.off("control", onControl);
+      },
+      // Presigned storage url: no cookies, through the SSRF guard.
+      download: async (url, maxBytes) =>
+        (await fetchGuardedBytes(url, () => ({ "User-Agent": ua }), maxBytes))
+          .data,
+      decompress: (data) => new Uint8Array(Bun.zstdDecompressSync(data)),
+    };
   }
 
   // getFullAvatar is the original upload; getAvatarUrlProfile (240 px) is

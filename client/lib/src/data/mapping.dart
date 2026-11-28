@@ -759,6 +759,16 @@ PhoneSyncEvent phoneSyncEventFromJson(Json json) => PhoneSyncEvent(
       added: _int(json['added']),
     );
 
+PhoneSyncAllEvent phoneSyncAllEventFromJson(Json json) => PhoneSyncAllEvent(
+      status: _phoneSyncStatus(_string(json['status'])),
+      step: _int(json['step']),
+      steps: _int(json['steps']),
+      conversations: _int(json['conversations']),
+      received: _int(json['received']),
+      added: _int(json['added']),
+      threads: _int(json['threads']),
+    );
+
 PhoneSyncStatus _phoneSyncStatus(String wire) => switch (wire) {
       'requested' => PhoneSyncStatus.requested,
       'waiting_confirm' => PhoneSyncStatus.waitingConfirm,

@@ -22,6 +22,7 @@ import '../vault/vault_screens.dart';
 import 'business_tools_sheet.dart';
 import 'login_qr_dialog.dart';
 import 'oa_dialog.dart';
+import 'phone_sync_all_row.dart';
 import 'profile_settings_sheets.dart';
 
 class MePane extends ConsumerWidget {
@@ -162,7 +163,8 @@ class MePane extends ConsumerWidget {
                 if (activeSession != null &&
                     (capsOf(activeAccount).contains(AccountCapability.profileSettings) ||
                         capsOf(activeAccount).contains(AccountCapability.friends) ||
-                        capsOf(activeAccount).contains(AccountCapability.businessTools)))
+                        capsOf(activeAccount).contains(AccountCapability.businessTools) ||
+                        capsOf(activeAccount).contains(AccountCapability.phoneSyncAll)))
                   ZCard(
                     title: context.tr('zaloAccountSection'),
                     children: [
@@ -198,6 +200,7 @@ class MePane extends ConsumerWidget {
                           trailing: Icon(ZIcons.chevronRight, color: z.textTertiary, size: 20),
                           onTap: () => showBusinessToolsSheet(context, session: activeSession),
                         ),
+                      if (capsOf(activeAccount).contains(AccountCapability.phoneSyncAll)) PhoneSyncAllRow(session: activeSession),
                     ],
                   ),
                 ZCard(

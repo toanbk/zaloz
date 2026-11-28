@@ -238,6 +238,18 @@ device B as a normal event, and is also what Zalo echoes to the phone app.
   public assets through the SSRF guard and checked against a pinned sha256
   (`ZALOS_SYNC_WASM_URL` / `ZALOS_SYNC_WASM_SHA256` override both); it is
   never vendored.
+- `sync.phoneAll {}` -> `{started: true}` pulls the last 14 days (from
+  local midnight) of every 1-1 and group conversation, the way Zalo Web's
+  full sync does: one conversation-list request, then message requests of
+  at most 30 conversations each (low priority). The phone asks for a
+  confirmation per request. Conversation global ids map to uids through
+  `gid/decrypt` (batches of 100) and to group ids through group info;
+  senders that do not map, and messages not yet on Zalo's server
+  (global id 0), are dropped. It shares the per-account lock and
+  `sync.phoneHistoryCancel` with `sync.phoneHistory`. Progress is
+  `history.phoneSyncAll {status, step, steps, conversations, received,
+  added, threads}`, where `step` of `steps` is the request being confirmed
+  or received.
 - Typing events carry `displayName` when the profiles cache knows the sender.
   `friendEvent` broadcasts `contacts.changed`; group update events apply
   rename/avatar changes and emit `thread.updated`.`

@@ -1115,6 +1115,11 @@ export function extendedAccountMethods(): Record<string, MethodHandler> {
       return ctx.accounts.startPhoneSync(slot, reqStr(params.threadId, "threadId"));
     },
 
+    // Last 14 days of every conversation; progress as history.phoneSyncAll.
+    "sync.phoneAll": async (ctx) => {
+      return ctx.accounts.startPhoneSyncAll(slotOf(ctx));
+    },
+
     "sync.phoneHistoryCancel": async (ctx) => {
       return ctx.accounts.cancelPhoneSync(slotOf(ctx));
     },

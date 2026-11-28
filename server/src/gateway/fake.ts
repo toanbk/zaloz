@@ -3,6 +3,9 @@ import { RpcError } from "../tunnel/rpc.ts";
 import { createFakeExtendedMethods } from "./fake_extended.ts";
 import { AUTO_DELETE_TTLS } from "./types.ts";
 import type {
+  PhoneSyncAllHooks,
+  PhoneSyncAllProgress,
+  PhoneSyncAllResult,
   PhoneSyncHooks,
   PhoneSyncRequest,
   PhoneSyncResult,
@@ -231,6 +234,7 @@ export class FakeGateway implements ZaloGateway {
       "businessTools",
       "mediaStore",
       "phoneSync",
+      "phoneSyncAll",
       "e2ee",
     ];
   }
@@ -1325,6 +1329,47 @@ export class FakeGateway implements ZaloGateway {
     }
     hooks.onStatus(this.phoneSyncResult);
     return { status: this.phoneSyncResult, batches, messages };
+  }
+
+  // Full-account sync script: progress entries are reported, message lists
+  // are delivered; the run ends with `phoneSyncAllResult`. Shares
+  // `phoneSyncGate` with syncPhoneHistory.
+  phoneSyncAllSteps: (PhoneSyncAllProgress | Message[])[] = [];
+  phoneSyncAllResult: PhoneSyncTerminal = "done";
+  // Delivers the scripted steps even after an abort, like a download that
+  // was already in flight when the sync was cancelled.
+  phoneSyncAllLateDelivery = false;
+
+  async syncPhoneAll(
+    hooks: PhoneSyncAllHooks,
+    signal: AbortSignal,
+  ): Promise<PhoneSyncAllResult> {
+    this.calls.push({ method: "syncPhoneAll", args: [] });
+    const late = this.phoneSyncAllLateDelivery;
+    if (this.phoneSyncGate !== null) {
+      await Promise.race([
+        this.phoneSyncGate,
+        ...(late ? [] : [new Promise<void>((r) => signal.addEventListener("abort", () => r()))]),
+      ]);
+    }
+    let last: PhoneSyncAllProgress = { status: "requested", step: 1, steps: 1, conversations: 0 };
+    let messages = 0;
+    const end = (status: PhoneSyncTerminal): PhoneSyncAllResult => {
+      hooks.onProgress({ ...last, status });
+      return { status, conversations: last.conversations, messages };
+    };
+    if (signal.aborted && !late) return end("cancelled");
+    for (const step of this.phoneSyncAllSteps) {
+      if (signal.aborted && !late) return end("cancelled");
+      if (Array.isArray(step)) {
+        messages += step.length;
+        hooks.onMessages(step);
+      } else {
+        last = step;
+        hooks.onProgress(step);
+      }
+    }
+    return end(signal.aborted ? "cancelled" : this.phoneSyncAllResult);
   }
 
   async fullAvatar(uid: string): Promise<string> {

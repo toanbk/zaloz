@@ -1,6 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import type { SyncControlEvent, SyncCrypto } from "@zalos/zalo-sdk";
-import { runPhoneSync, type PhoneSyncDeps } from "../src/gateway/phone-sync.ts";
+import {
+  runFullPhoneSync,
+  runPhoneSync,
+  type FullPhoneSyncDeps,
+  type PhoneSyncDeps,
+} from "../src/gateway/phone-sync.ts";
 import {
   DEFAULT_SYNC_WASM_SHA256,
   DEFAULT_SYNC_WASM_URL,
@@ -8,7 +13,7 @@ import {
   syncWasmSource,
 } from "../src/gateway/sync-wasm.ts";
 import { normalizeZcaMessage, syncDeviceName } from "../src/gateway/zca.ts";
-import type { Message, PhoneSyncStatus } from "../src/gateway/types.ts";
+import type { Message, PhoneSyncAllProgress, PhoneSyncStatus } from "../src/gateway/types.ts";
 
 // ---- fixtures: protobuf chunk and batch file ----
 const enc = new TextEncoder();
@@ -104,12 +109,12 @@ function harness(over: Partial<PhoneSyncDeps> = {}): Harness {
     decompress: (d) => d,
     ids: {
       selfUid: "me",
-      peerUid: "peer",
+      threadId: "peer",
       uidOf: (g) => ({ gMe: "me", gPeer: "peer" })[g],
     },
     peerGlobalId: "gPeer",
-    toMessage: (m, threadId) =>
-      normalizeZcaMessage({ type: 0, threadId, isSelf: m.isSelf, data: m.data } as never),
+    toMessage: (m, threadId, isGroup) =>
+      normalizeZcaMessage({ type: isGroup ? 1 : 0, threadId, isSelf: m.isSelf, data: m.data } as never),
     deviceName: "Chrome - macOS",
     confirmTimeoutMs: 1000,
     idleTimeoutMs: 1000,
@@ -239,6 +244,140 @@ describe("runPhoneSync", () => {
   });
 });
 
+describe("runFullPhoneSync", () => {
+  const conv = (id: string, type: number) => pb([1, id], [2, type], [4, 1_700_000_000_000]);
+  const convChunk = (...cs: Uint8Array[]) =>
+    pb([1, 1], ...cs.map((c) => [2, c] as [number, Uint8Array]));
+  const now = () => new Date(2026, 10, 28, 15, 30);
+  const windowStart = new Date(2026, 10, 14).getTime();
+
+  function fullHarness(over: Partial<FullPhoneSyncDeps> = {}) {
+    const h = harness();
+    const mapCalls: string[][] = [];
+    const deps: FullPhoneSyncDeps = {
+      ...h.deps,
+      selfUid: "me",
+      selfGlobalId: "gMe",
+      mapUsers: async (ids) => {
+        mapCalls.push(ids);
+        return new Map(ids.filter((g) => g !== "gGhost").map((g) => [g, `u${g.slice(1)}`]));
+      },
+      groupIds: async () => new Map([["gG", "grp"]]),
+      now,
+      ...over,
+    };
+    // Waits for request `n` (1-based), then confirms and serves its batches.
+    const serve = async (n: number, ...chunks: Uint8Array[]) => {
+      while (h.sent.length < n) await tick();
+      h.files.set(`https://s.zdn.vn/meta${n}`, batchFile(new Uint8Array([n])));
+      h.files.set(`https://s.zdn.vn/data${n}`, batchFile(...chunks));
+      h.push({ kind: "status", status: 3, fromDevice: 0 });
+      h.push({ kind: "status", status: 4, fromDevice: 0 });
+      h.push({ kind: "batch", idx: 0, isLast: false, err: 0, msgUrl: `https://s.zdn.vn/meta${n}`, batchType: 2 });
+      h.push({ kind: "batch", idx: 1, isLast: true, err: 0, msgUrl: `https://s.zdn.vn/data${n}`, batchType: 1 });
+    };
+    const progress: PhoneSyncAllProgress[] = [];
+    const messages: Message[] = [];
+    const hooks = {
+      onProgress: (p: PhoneSyncAllProgress) => progress.push(p),
+      onMessages: (m: Message[]) => messages.push(...m),
+    };
+    return { h, deps, serve, mapCalls, progress, messages, hooks };
+  }
+
+  test("lists conversations, then requests their messages 30 at a time", async () => {
+    const f = fullHarness();
+    const ones = Array.from({ length: 32 }, (_, i) => conv(`g${i}`, 1));
+    const run = runFullPhoneSync(f.deps, f.hooks, new AbortController().signal);
+    await f.serve(
+      1,
+      convChunk(...ones, conv("gMe", 1), conv("gGhost", 1), conv("gG", 2), conv("gUnknownGroup", 2)),
+    );
+    await f.serve(
+      2,
+      chunkOf(
+        "oneone/g0",
+        textMsg("g0", 1, "hi"),
+        textMsg("gMe", 2, "yo"),
+        textMsg("gStranger", 3, "late sender"),
+        textMsg("g0", 0, "not stored yet"),
+      ),
+      chunkOf("oneone/gNotAsked", textMsg("g1", 4, "elsewhere")),
+    );
+    await f.serve(3, chunkOf("group/gG", textMsg("g1", 5, "group hi")));
+    const res = await run;
+
+    expect(res).toEqual({ status: "done", conversations: 33, messages: 4 });
+    const window = { from: windowStart, to: Number.MAX_SAFE_INTEGER, limit: 2147483647 };
+    expect(f.h.sent.map((p) => [(p.req as { type: string }).type, (p.req as { priority: number }).priority, p.ussidx])).toEqual([
+      ["conversation", 1, 0],
+      ["message", 2, 1],
+      ["message", 2, 2],
+    ]);
+    expect((f.h.sent[0]!.req as { queries: unknown[] }).queries).toEqual([{ partition: "", ...window }]);
+    const q1 = (f.h.sent[1]!.req as { queries: { partition: string }[] }).queries;
+    const q2 = (f.h.sent[2]!.req as { queries: { partition: string }[] }).queries;
+    expect(q1.length).toBe(30);
+    expect(q1[0]).toEqual({ partition: "oneone/g0", ...window });
+    expect(q2.map((q) => q.partition)).toEqual(["oneone/g30", "oneone/g31", "group/gG"]);
+    // Self and unmappable conversations are not requested.
+    expect([...q1, ...q2].some((q) => q.partition.includes("gMe") || q.partition.includes("gGhost"))).toBe(false);
+    // Conversation ids map in one batch; a new sender maps when first seen.
+    expect(f.mapCalls).toEqual([[...ones.map((_, i) => `g${i}`), "gGhost"], ["gStranger"]]);
+
+    expect(f.messages.map((m) => [m.threadId, m.threadType, m.senderId, m.isSelf, m.text])).toEqual([
+      ["u0", "user", "u0", false, "hi"],
+      ["u0", "user", "me", true, "yo"],
+      ["u0", "user", "uStranger", false, "late sender"],
+      ["grp", "group", "u1", false, "group hi"],
+    ]);
+    expect(f.progress.at(-1)).toEqual({ status: "done", step: 3, steps: 3, conversations: 33 });
+    expect(f.progress.filter((p) => p.status === "waiting_confirm").map((p) => [p.step, p.steps])).toEqual([
+      [1, 1],
+      [2, 3],
+      [3, 3],
+    ]);
+    expect(f.h.acks).toEqual([1, 1, 1]);
+  });
+
+  test("a rejected message request ends the run", async () => {
+    const f = fullHarness();
+    const run = runFullPhoneSync(f.deps, f.hooks, new AbortController().signal);
+    await f.serve(1, convChunk(conv("g1", 1)));
+    while (f.h.sent.length < 2) await tick();
+    f.h.push({ kind: "status", status: 6, fromDevice: 0 });
+    expect(await run).toEqual({ status: "rejected", conversations: 1, messages: 0 });
+    expect(f.progress.at(-1)).toEqual({ status: "rejected", step: 2, steps: 2, conversations: 1 });
+    expect(f.h.acks).toEqual([1, 0]);
+  });
+
+  test("cancel, failed id mapping, and nothing to sync", async () => {
+    const a = fullHarness();
+    const ctl = new AbortController();
+    const run = runFullPhoneSync(a.deps, a.hooks, ctl.signal);
+    await tick();
+    ctl.abort();
+    expect((await run).status).toBe("cancelled");
+    expect(a.h.sent.length).toBe(1);
+
+    const b = fullHarness({
+      mapUsers: async () => {
+        throw new Error("down");
+      },
+    });
+    const runB = runFullPhoneSync(b.deps, b.hooks, new AbortController().signal);
+    await b.serve(1, convChunk(conv("g1", 1)));
+    expect((await runB).status).toBe("failed");
+    expect(b.h.sent.length).toBe(1);
+
+    const c = fullHarness();
+    const runC = runFullPhoneSync(c.deps, c.hooks, new AbortController().signal);
+    await c.serve(1, convChunk(conv("gMe", 1)));
+    expect(await runC).toEqual({ status: "done", conversations: 0, messages: 0 });
+    expect(c.h.sent.length).toBe(1);
+  });
+});
+
 describe("sync module source", () => {
   test("pin and env override", () => {
     expect(syncWasmSource({})).toEqual({ url: DEFAULT_SYNC_WASM_URL, sha256: DEFAULT_SYNC_WASM_SHA256 });
@@ -353,6 +492,116 @@ describe("sync.phoneHistory RPC", () => {
       await cancelled;
       await env.server.accounts.phoneSyncSettled(slot);
       expect(await c.request("sync.phoneHistoryCancel", {})).toEqual({ cancelled: false });
+      c.close();
+    } finally {
+      await env.cleanup();
+    }
+  });
+
+  test("sync.phoneAll ingests every thread and reports steps", async () => {
+    const h = await helpers;
+    const env = await h.makeEnv();
+    try {
+      const admin = await h.pairDevice(env, { name: "admin" });
+      const control = await h.controlClient(env, admin);
+      const slot = await h.loginQrAccount(env, control);
+      control.close();
+      const gw = env.factory.gateways.at(-1)!;
+      const groupMsg: Message = {
+        ...peerMsg("g1", 1_600_000_002_000),
+        threadId: "group-1",
+        threadType: "group",
+      };
+      gw.phoneSyncAllSteps = [
+        { status: "requested", step: 1, steps: 1, conversations: 0 },
+        { status: "waiting_confirm", step: 1, steps: 1, conversations: 0 },
+        { status: "requested", step: 2, steps: 2, conversations: 2 },
+        { status: "waiting_confirm", step: 2, steps: 2, conversations: 2 },
+        { status: "receiving", step: 2, steps: 2, conversations: 2 },
+        [peerMsg("p1", 1_600_000_000_000), groupMsg],
+        [peerMsg("p1", 1_600_000_000_000)],
+      ];
+      const c = await h.accountClient(env, admin, slot);
+      const doneEvt = c.waitEvent(
+        "history.phoneSyncAll",
+        5000,
+        (e) => (e.data as { status: string }).status === "done",
+      );
+      expect(await c.request("sync.phoneAll", {})).toEqual({ started: true });
+      expect((await doneEvt).data).toEqual({
+        status: "done",
+        step: 2,
+        steps: 2,
+        conversations: 2,
+        received: 3,
+        added: 2,
+        threads: 2,
+      });
+      const steps = c.events
+        .filter((e) => e.event === "history.phoneSyncAll")
+        .map((e) => e.data as { status: string; step: number });
+      expect(steps.filter((s) => s.status === "waiting_confirm").map((s) => s.step)).toEqual([1, 2]);
+      await env.server.accounts.phoneSyncSettled(slot);
+      expect(env.server.store.countMessages(slot, "friend-1", "user")).toBe(1);
+      expect(env.server.store.countMessages(slot, "group-1", "group")).toBe(1);
+      expect(env.server.store.getThread(slot, "group-1", "group")?.unread ?? 0).toBe(0);
+      c.close();
+    } finally {
+      await env.cleanup();
+    }
+  });
+
+  test("sync.phoneAll shares the lock and cancel with the 1-1 sync", async () => {
+    const h = await helpers;
+    const env = await h.makeEnv();
+    try {
+      const admin = await h.pairDevice(env, { name: "admin" });
+      const control = await h.controlClient(env, admin);
+      const slot = await h.loginQrAccount(env, control);
+      control.close();
+      const gw = env.factory.gateways.at(-1)!;
+      gw.phoneSyncGate = new Promise(() => {});
+      const c = await h.accountClient(env, admin, slot);
+      await c.request("sync.phoneHistory", { threadId: "friend-1" });
+      await expect(c.request("sync.phoneAll", {})).rejects.toThrow();
+      await c.request("sync.phoneHistoryCancel", {});
+      await env.server.accounts.phoneSyncSettled(slot);
+
+      await c.request("sync.phoneAll", {});
+      await expect(c.request("sync.phoneHistory", { threadId: "friend-1" })).rejects.toThrow();
+      const cancelled = c.waitEvent(
+        "history.phoneSyncAll",
+        5000,
+        (e) => (e.data as { status: string }).status === "cancelled",
+      );
+      expect(await c.request("sync.phoneHistoryCancel", {})).toEqual({ cancelled: true });
+      await cancelled;
+      await env.server.accounts.phoneSyncSettled(slot);
+      c.close();
+    } finally {
+      await env.cleanup();
+    }
+  });
+
+  test("sync.phoneAll stores nothing that arrives after a cancel", async () => {
+    const h = await helpers;
+    const env = await h.makeEnv();
+    try {
+      const admin = await h.pairDevice(env, { name: "admin" });
+      const control = await h.controlClient(env, admin);
+      const slot = await h.loginQrAccount(env, control);
+      control.close();
+      const gw = env.factory.gateways.at(-1)!;
+      let release!: () => void;
+      gw.phoneSyncGate = new Promise<void>((r) => (release = r));
+      gw.phoneSyncAllLateDelivery = true;
+      gw.phoneSyncAllSteps = [[peerMsg("late", 1_600_000_000_000)]];
+      const c = await h.accountClient(env, admin, slot);
+      await c.request("sync.phoneAll", {});
+      await c.request("sync.phoneHistoryCancel", {});
+      release();
+      await env.server.accounts.phoneSyncSettled(slot);
+      expect(env.server.store.countMessages(slot, "friend-1", "user")).toBe(0);
       c.close();
     } finally {
       await env.cleanup();

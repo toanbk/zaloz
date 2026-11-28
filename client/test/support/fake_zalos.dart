@@ -689,6 +689,23 @@ class FakeSession implements AccountSession {
   @override
   Future<void> startPhoneSync(String threadId) async => phoneSyncsStarted.add(threadId);
 
+  final StreamController<PhoneSyncAllEvent> _phoneSyncAll = StreamController.broadcast();
+  int phoneSyncAllStarts = 0;
+
+  @override
+  Stream<PhoneSyncAllEvent> get phoneSyncAll => _phoneSyncAll.stream;
+
+  @override
+  PhoneSyncAllEvent? lastPhoneSyncAll;
+
+  void emitPhoneSyncAll(PhoneSyncAllEvent e) {
+    lastPhoneSyncAll = e;
+    _phoneSyncAll.add(e);
+  }
+
+  @override
+  Future<void> startPhoneSyncAll() async => phoneSyncAllStarts++;
+
   @override
   Future<void> cancelPhoneSync() async => phoneSyncCancels++;
 

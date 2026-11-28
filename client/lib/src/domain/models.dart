@@ -83,6 +83,9 @@ enum AccountCapability {
 
   /// Pull older 1-1 history from the phone (user confirms on the phone).
   phoneSync,
+
+  /// Pull the last 14 days of every conversation from the phone.
+  phoneSyncAll,
 }
 
 enum CallMediaKind { voice, video }
@@ -935,6 +938,31 @@ class PhoneSyncEvent {
   /// Messages received from the phone so far, and how many were new.
   final int received;
   final int added;
+}
+
+/// Progress of a full-account phone sync (`history.phoneSyncAll`). Each
+/// request ([step] of [steps]) needs its own confirmation on the phone.
+class PhoneSyncAllEvent {
+  const PhoneSyncAllEvent({
+    required this.status,
+    required this.step,
+    required this.steps,
+    required this.conversations,
+    required this.received,
+    required this.added,
+    required this.threads,
+  });
+  final PhoneSyncStatus status;
+  final int step;
+  final int steps;
+
+  /// Conversations found in the sync window.
+  final int conversations;
+
+  /// Messages received so far, how many were new, and threads that got some.
+  final int received;
+  final int added;
+  final int threads;
 }
 
 class TypingEvent {
