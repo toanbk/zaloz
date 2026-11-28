@@ -53,6 +53,8 @@ class SecureKeyStore implements KeyStore {
   );
   final FlutterSecureStorage _storage;
 
+  static bool get _isMacOS => !kIsWeb && defaultTargetPlatform == TargetPlatform.macOS;
+
   @override
   Future<String?> read(String key) async {
     try {
@@ -64,6 +66,13 @@ class SecureKeyStore implements KeyStore {
         return _storage.read(key: key, mOptions: _macosFallbackOptions);
       }
       rethrow;
+    }
+
+    if (_isMacOS) {
+      // Builds without the keychain-access-groups entitlement write to the login
+      // keychain (see [write]), while the data protection keychain answers "not
+      // found" instead of failing, so a miss there must still check the login keychain.
+      return _storage.read(key: key, mOptions: _macosFallbackOptions);
     }
 
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.iOS) {
@@ -116,9 +125,11 @@ class SecureKeyStore implements KeyStore {
     try {
       await _storage.delete(key: key);
     } catch (_) {
-      if (!kIsWeb && defaultTargetPlatform == TargetPlatform.macOS) {
-        await _storage.delete(key: key, mOptions: _macosFallbackOptions);
-      }
+      // Best effort, as before; macOS also clears the login keychain below.
+    }
+    if (_isMacOS) {
+      // The value may live in either macOS keychain; clear both.
+      await _storage.delete(key: key, mOptions: _macosFallbackOptions);
     }
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.iOS) {
       await _deleteLegacyIosEntries(key);
