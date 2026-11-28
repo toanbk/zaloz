@@ -653,6 +653,43 @@ function contactCardOf(c: {
   };
 }
 
+// Articles of an OA list message. attachs may arrive as an array or a JSON
+// string; an article without a title or a URL is skipped.
+function articleListOf(c: Record<string, unknown>): Attachment[] {
+  let list: unknown = c.attachs;
+  if (typeof list === "string") {
+    try {
+      list = JSON.parse(list) as unknown;
+    } catch {
+      return [];
+    }
+  }
+  if (!Array.isArray(list)) return [];
+  const out: Attachment[] = [];
+  for (const entry of list) {
+    const a = objectOf(entry);
+    if (a === undefined) continue;
+    let p: Record<string, unknown> = {};
+    if (typeof a.params === "string") {
+      try {
+        p = objectOf(JSON.parse(a.params) as unknown) ?? {};
+      } catch {
+        p = {};
+      }
+    }
+    const url = str(a.href) ?? str(p.url) ?? str(p.href) ?? "";
+    const name = str(a.title) ?? str(a.description);
+    if (url === "" && name === undefined) continue;
+    out.push({
+      kind: "link",
+      url,
+      ...(str(a.thumb) !== undefined ? { thumbUrl: str(a.thumb) } : {}),
+      ...(name !== undefined ? { name } : {}),
+    });
+  }
+  return out;
+}
+
 // ---- structured inbound payloads ----
 // The SDK does not enumerate most of these msgTypes, so each extractor is
 // data-driven: it only returns a payload when the identifying fields are
@@ -1359,6 +1396,20 @@ export function normalizeZcaMessage(m: ZcaEventMessage): Message {
     return withMeta({ kind: "other", text: `[${msgType}]` });
   }
 
+  // chat.list.action is an Official Account article list: content carries
+  // one attach per article (title, description, href, thumb). Each article
+  // becomes a link attachment so the bubble shows real content.
+  if (msgType === "chat.list.action") {
+    const items = articleListOf(raw);
+    if (items.length > 0) {
+      const first = items[0]!;
+      return withMeta({
+        kind: "link",
+        text: first.name ?? first.url,
+        attachments: items,
+      });
+    }
+  }
   if (msgType === "chat.recommended") {
     const card = contactCardOf(c);
     if (card !== null) {

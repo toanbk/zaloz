@@ -120,6 +120,45 @@ test("chat.recommended without a card payload degrades to a link", () => {
   expect(noCardFields.kind).toBe("link");
 });
 
+test("OA article list (chat.list.action) becomes link cards", () => {
+  const m = normalizeZcaMessage(
+    wrap({
+      ...base,
+      msgType: "chat.list.action",
+      content: {
+        attachs: [
+          { title: "Tin 1", description: "", href: "https://baomoi.com/a1", thumb: "https://img/1.jpg", params: "" },
+          { title: "Tin 2", description: "", href: "", thumb: "", params: JSON.stringify({ url: "https://baomoi.com/a2" }) },
+          { title: "", description: "", href: "", thumb: "", params: "" },
+        ],
+      },
+    }),
+  );
+  expect(m.kind).toBe("link");
+  expect(m.text).toBe("Tin 1");
+  expect(m.attachments).toEqual([
+    { kind: "link", url: "https://baomoi.com/a1", thumbUrl: "https://img/1.jpg", name: "Tin 1" },
+    { kind: "link", url: "https://baomoi.com/a2", name: "Tin 2" },
+  ]);
+
+  // attachs serialized as a JSON string parses the same way.
+  const fromString = normalizeZcaMessage(
+    wrap({
+      ...base,
+      msgType: "chat.list.action",
+      content: { attachs: JSON.stringify([{ title: "Tin 3", href: "https://x/3" }]) },
+    }),
+  );
+  expect(fromString.attachments?.[0]?.url).toBe("https://x/3");
+
+  // No usable article keeps the raw placeholder.
+  const empty = normalizeZcaMessage(
+    wrap({ ...base, msgType: "chat.list.action", content: { attachs: [] } }),
+  );
+  expect(empty.kind).toBe("other");
+  expect(empty.text).toBe("[chat.list.action]");
+});
+
 function stubApi(): Record<string, unknown> & { jar: { key: string; value: string }[] } {
   const calls: string[] = [];
   const api = {
