@@ -12,7 +12,14 @@ import { mockGatewayFetch } from "./gateway/mock.ts";
 import { clearAccountMedia } from "./media.ts";
 import type { GatewaySelf, OaCredentials } from "./gateway/types.ts";
 import { runDoctor, printChecks, tailscaleIPv4, defaultDeps } from "./doctor.ts";
-import { mkdirSync, writeFileSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  writeFileSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+} from "node:fs";
 import { createInterface } from "node:readline";
 import { join } from "node:path";
 
@@ -243,6 +250,10 @@ async function main() {
       });
       console.log(uri);
       qrcode.generate(uri, { small: true });
+      // The app shows this before connecting; compare the two.
+      console.log(
+        `server key fingerprint: ${fingerprint(Buffer.from(kp.public).toString("hex"))}`,
+      );
       store.close();
       break;
     }
@@ -417,6 +428,30 @@ async function main() {
       store.close();
       break;
     }
+    case "pairings": {
+      const store = new Store(DATA_DIR);
+      if (args[0] === "list" || args[0] === undefined) {
+        const pending = store.listPendingPairings();
+        for (const p of pending) {
+          const by = p.created_by ?? "cli";
+          const expires = new Date(p.expires_at).toISOString();
+          console.log(`${p.id}  ${p.role}  by=${by}  expires=${expires}`);
+        }
+        if (pending.length === 0) console.log("no pending pairing tokens");
+      } else if (args[0] === "revoke" && args[1] !== undefined) {
+        const n =
+          args[1] === "--all"
+            ? store.deletePendingPairings()
+            : store.deletePendingPairings(args[1]);
+        console.log(`revoked ${n} pairing token(s)`);
+      } else {
+        console.error("usage: pairings list | revoke <id|--all>");
+        store.close();
+        process.exit(1);
+      }
+      store.close();
+      break;
+    }
     case "accounts": {
       const store = new Store(DATA_DIR);
       if (args[0] === "list" || args[0] === undefined) {
@@ -433,10 +468,13 @@ async function main() {
               : undefined,
         });
         const qrPath = join(DATA_DIR, "tmp", "login-qr.png");
-        mkdirSync(join(DATA_DIR, "tmp"), { recursive: true });
-        const res = await factory.loginQr({
+        mkdirSync(join(DATA_DIR, "tmp"), { recursive: true, mode: 0o700 });
+        // The QR is a live login token: owner-only, and removed once the
+        // login attempt ends either way.
+        const loginAttempt = factory.loginQr({
           onQr: (png) => {
-            writeFileSync(qrPath, png);
+            writeFileSync(qrPath, png, { mode: 0o600 });
+            chmodSync(qrPath, 0o600);
             console.log(
               `--- login QR refreshed at ${new Date().toISOString()} ---`,
             );
@@ -456,6 +494,9 @@ async function main() {
             console.log(`scanned by ${info.displayName}; confirm on the phone`);
           },
         });
+        const res = await loginAttempt.finally(() =>
+          rmSync(qrPath, { force: true }),
+        );
         if (res === null) {
           console.error("login declined");
           process.exit(1);
@@ -562,7 +603,7 @@ async function main() {
       break;
     }
     default:
-      console.error("usage: zalos <serve|pair|doctor|health|devices|accounts|fake|vault> ...");
+      console.error("usage: zalos <serve|pair|pairings|doctor|health|devices|accounts|fake|vault> ...");
       process.exit(1);
   }
 }

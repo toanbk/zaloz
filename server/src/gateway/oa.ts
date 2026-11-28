@@ -7,7 +7,10 @@
 // BEFORE it is used - refresh tokens are single use.
 
 import { EventEmitter } from "node:events";
+import { fetchGuardedBytes } from "../media.ts";
 import { RpcError } from "../tunnel/rpc.ts";
+
+const OA_MEDIA_MAX_BYTES = 25 * 1024 * 1024;
 import type {
   AccountStatus,
   ArchivedChatList,
@@ -99,6 +102,8 @@ export class OaGateway implements ZaloGateway {
   private creds: OaCredentials;
   private hooks: OaHooks;
   private fetchImpl: typeof fetch;
+  // Injected fetch for tests only; undefined means the DNS-pinned client.
+  private mediaFetch: typeof fetch | undefined;
   private stopped = false;
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
   private pollBackoffMs = 0;
@@ -117,6 +122,7 @@ export class OaGateway implements ZaloGateway {
     this.self = self;
     this.hooks = hooks;
     this.fetchImpl = fetchImpl ?? fetch;
+    this.mediaFetch = fetchImpl;
   }
 
   get status(): AccountStatus {
@@ -664,14 +670,17 @@ export class OaGateway implements ZaloGateway {
   }
 
   async fetchMedia(url: string): Promise<{ data: Uint8Array; contentType: string }> {
-    const res = await this.fetchImpl(url, {
-      headers: { access_token: this.creds.accessToken },
-    });
-    if (!res.ok) throw new RpcError("error", `media fetch ${res.status}`);
-    return {
-      data: new Uint8Array(await res.arrayBuffer()),
-      contentType: res.headers.get("content-type") ?? "application/octet-stream",
-    };
+    // SSRF-guarded on every redirect hop, size-capped, and the access token
+    // is only sent to the origin the caller asked for, never to a redirect
+    // target on another origin.
+    const origin = new URL(url).origin;
+    return await fetchGuardedBytes(
+      url,
+      (hop): Record<string, string> =>
+        hop.origin === origin ? { access_token: this.creds.accessToken } : {},
+      OA_MEDIA_MAX_BYTES,
+      this.mediaFetch,
+    );
   }
 
   async keepAlive(): Promise<void> {

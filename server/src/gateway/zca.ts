@@ -59,7 +59,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, basename } from "node:path";
-import { assertPublicUrl } from "../media.ts";
+import { assertPublicUrl, pinnedFetch } from "../media.ts";
+import { logSafeError } from "../security/audit.ts";
 import { mockGatewayFetch } from "./mock.ts";
 import { OaGateway } from "./oa.ts";
 import { AUTO_DELETE_TTLS } from "./types.ts";
@@ -1576,7 +1577,15 @@ export class ZcaGateway implements ZaloGateway {
     this.creds = creds;
     this.self = self;
     this.factory = login;
-    this.http = http ?? fetch;
+    // Media hops are SSRF-checked before each request; the pinned client
+    // makes the connection use the same validated addresses (no DNS
+    // rebinding between check and connect). Mock mode keeps plain fetch so
+    // Zalo hosts can be rewired to the mock gateway.
+    this.http =
+      http ??
+      (process.env.ZALOS_ZALO_MOCK_URL !== undefined
+        ? fetch
+        : (pinnedFetch as typeof fetch));
     Object.assign(
       this,
       createZcaExtendedMethods(
@@ -1686,7 +1695,7 @@ export class ZcaGateway implements ZaloGateway {
       void this.resolveSelf(api).catch(() => {});
     } catch (e) {
       this.api = null;
-      console.error(`[zca] login failed:`, e);
+      logSafeError("[zca] login failed", e);
       this.setStatus("needs_login");
     }
   }
@@ -1755,7 +1764,7 @@ export class ZcaGateway implements ZaloGateway {
     };
     l.on("disconnected", (code, _reason) => onDown(code));
     l.on("closed", (code, _reason) => onDown(code));
-    l.on("error", (e) => console.error(`[zca] listener error:`, e));
+    l.on("error", (e) => logSafeError("[zca] listener error", e));
     l.on("typing", (t: Typing) =>
       this.emit("typing", {
         threadId: t.threadId,

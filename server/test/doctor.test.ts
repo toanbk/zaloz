@@ -213,3 +213,36 @@ test("container mode enforces sandbox criticals from /proc", async () => {
     "PASS",
   );
 });
+
+test("credentials key check warns until a private key file outside the data dir is set", async () => {
+  const name = "credentials encrypted at rest";
+  const unset = await runDoctor({ ...base, deps: stubDeps() });
+  expect(find(unset, name).status).toBe("WARN");
+
+  const inside = await runDoctor({
+    ...base,
+    deps: stubDeps({ env: { ZALOS_CREDENTIALS_KEY_FILE: "/var/lib/zalos/creds.key" } }),
+  });
+  expect(find(inside, name).status).toBe("WARN");
+
+  const loose = await runDoctor({
+    ...base,
+    deps: stubDeps({
+      env: { ZALOS_CREDENTIALS_KEY_FILE: "/etc/zalos/creds.key" },
+      statMode: (p) => (p === "/etc/zalos/creds.key" ? 0o644 : 0o700),
+    }),
+  });
+  expect(find(loose, name).status).toBe("WARN");
+
+  const good = await runDoctor({
+    ...base,
+    deps: stubDeps({
+      env: { ZALOS_CREDENTIALS_KEY_FILE: "/etc/zalos/creds.key" },
+      statMode: (p) =>
+        p === "/etc/zalos/creds.key" || p.endsWith("server.key") || p.endsWith("zalos.db")
+          ? 0o600
+          : 0o700,
+    }),
+  });
+  expect(find(good, name).status).toBe("PASS");
+});

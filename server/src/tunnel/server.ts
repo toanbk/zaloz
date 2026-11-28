@@ -112,6 +112,9 @@ export class Channel {
     { resolve: (u: { filePath: string; size: number }) => void; timer: Timer }
   >();
   inflightRpcs = 0;
+  // Bytes of half-finished inbound blobs already reserved against the
+  // device upload quota.
+  private streamingUploadBytes = 0;
   closed = false;
   onJson: ((msg: JsonRequest) => void) | null = null;
   onDispose: (() => void) | null = null;
@@ -222,6 +225,8 @@ export class Channel {
       } catch {}
     }
     this.uploads.clear();
+    this.server.releaseUploadBytes(this.deviceId, this.streamingUploadBytes);
+    this.streamingUploadBytes = 0;
     for (const w of this.uploadWaiters.values()) clearTimeout(w.timer);
     this.uploadWaiters.clear();
     this.assembler.dispose();
@@ -254,6 +259,15 @@ export class Channel {
           ? process.env.ZALOS_UPLOAD_TMP_DIR
           : join(this.server.store.dir, "tmp");
       assertDiskHeadroom(uploadDir);
+      // Count bytes against the device quota as they stream in, not only
+      // once an upload completes, so parallel half-finished uploads across
+      // connections cannot exceed the quota.
+      const chunkLen = frame.length - 6;
+      if (!this.server.reserveUploadBytes(this.deviceId, chunkLen)) {
+        this.close(CLOSE_TRY_AGAIN);
+        return;
+      }
+      this.streamingUploadBytes += chunkLen;
     }
     const msg = this.assembler.feed(frame);
     if (msg === null) return;
@@ -261,6 +275,8 @@ export class Channel {
       const parsed = decode(msg.data) as JsonRequest;
       this.onJson?.(parsed);
     } else {
+      // The completed upload's bytes were reserved chunk by chunk above.
+      this.streamingUploadBytes = Math.max(0, this.streamingUploadBytes - msg.size);
       this.completeUpload(msg.stream, {
         filePath: msg.filePath,
         size: msg.size,
@@ -272,11 +288,6 @@ export class Channel {
     stream: number,
     u: { filePath: string; size: number },
   ) {
-    if (!this.server.reserveUploadBytes(this.deviceId, u.size)) {
-      this.server.discardUpload(u);
-      this.close(CLOSE_TRY_AGAIN);
-      return;
-    }
     const waiter = this.uploadWaiters.get(stream);
     if (waiter !== undefined) {
       this.uploadWaiters.delete(stream);

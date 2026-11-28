@@ -403,6 +403,30 @@ export async function runDoctor(opts: {
     }
   } catch {}
 
+  // Account credentials (Zalo cookies, OA secrets) are only encrypted at
+  // rest when a key file outside the data directory is configured.
+  const keyFile = deps.env.ZALOS_CREDENTIALS_KEY_FILE ?? "";
+  const keyInsideData =
+    keyFile !== "" &&
+    (keyFile === opts.dataDir || keyFile.startsWith(`${opts.dataDir.replace(/\/$/, "")}/`));
+  const keyMode = keyFile === "" ? null : deps.statMode(keyFile);
+  checks.push(
+    warn(
+      "credentials encrypted at rest",
+      keyFile !== "" && !keyInsideData && keyMode !== null && (keyMode & 0o077) === 0,
+      keyFile === ""
+        ? "ZALOS_CREDENTIALS_KEY_FILE is unset; Zalo cookies are stored in plaintext"
+        : keyInsideData
+          ? "the credentials key file is inside the data directory"
+          : keyMode === null
+            ? `cannot stat ${keyFile}`
+            : (keyMode & 0o077) !== 0
+              ? `${keyFile} mode ${(keyMode & 0o777).toString(8)} is readable by others`
+              : `key file ${keyFile}`,
+      "create a key with `openssl rand -hex 32` outside the data directory (mode 0600) and set ZALOS_CREDENTIALS_KEY_FILE",
+    ),
+  );
+
   const [maj, min] = deps.bunVersion.split(".").map(Number);
   checks.push(
     warn(

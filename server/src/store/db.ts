@@ -3,6 +3,12 @@ import { Database } from "bun:sqlite";
 import { mkdirSync, chmodSync } from "node:fs";
 import { join } from "node:path";
 import { createRequire } from "node:module";
+import {
+  decryptCredentials,
+  encryptCredentials,
+  isEncryptedCredentials,
+  loadCredentialsKey,
+} from "./at-rest-cipher.ts";
 
 const require = createRequire(import.meta.url);
 const noise = require("../../vendor/zalos-noise/zalos_noise.js");
@@ -30,6 +36,8 @@ export type PairingRow = {
   role: "admin" | "member";
   expires_at: number;
   used_at: number | null;
+  // Device that issued the token over RPC; null for CLI-issued tokens.
+  created_by: string | null;
 };
 
 export type ProfileKind = "user" | "group" | "full_avatar";
@@ -110,9 +118,13 @@ export function fingerprint(publicKeyHex: string): string {
 export class Store {
   readonly db: Database;
   readonly dir: string;
+  // Null when ZALOS_CREDENTIALS_KEY_FILE is unset: credentials stay plaintext.
+  private readonly credentialsKey: Uint8Array | null;
 
-  constructor(dir: string) {
+  constructor(dir: string, opts: { credentialsKey?: Uint8Array | null } = {}) {
     this.dir = dir;
+    this.credentialsKey =
+      opts.credentialsKey !== undefined ? opts.credentialsKey : loadCredentialsKey();
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     chmodSync(dir, 0o700);
     this.db = new Database(join(dir, "zalos.db"));
@@ -145,6 +157,9 @@ export class Store {
       expires_at INTEGER NOT NULL,
       used_at INTEGER
     )`);
+    try {
+      this.db.exec("ALTER TABLE pairings ADD COLUMN created_by TEXT");
+    } catch {}
     this.db.exec(`CREATE TABLE IF NOT EXISTS accounts (
       slot TEXT PRIMARY KEY,
       zalo_uid TEXT,
@@ -312,6 +327,12 @@ export class Store {
       )
       .run();
     chmodSync(join(dir, "zalos.db"), 0o600);
+    this.encryptLegacyCredentials();
+  }
+
+  // True when account credentials are encrypted at rest.
+  get credentialsEncrypted(): boolean {
+    return this.credentialsKey !== null;
   }
 
   // ---- server key ----
@@ -487,6 +508,11 @@ export class Store {
       )
       .run(Date.now(), `revoked:${id}:${Date.now()}`, id);
     this.db.query("DELETE FROM acl WHERE device_id = ?").run(id);
+    // A revoked device must not be able to come back through a pairing
+    // token it issued before revocation.
+    this.db
+      .query("DELETE FROM pairings WHERE created_by = ? AND used_at IS NULL")
+      .run(id);
     this.db.exec("VACUUM");
     this.checkpoint();
   }
@@ -638,15 +664,40 @@ export class Store {
 
   // ---- pairings ----
 
-  createPairing(role: "admin" | "member", ttlMs = 10 * 60 * 1000): PairingRow {
+  createPairing(
+    role: "admin" | "member",
+    ttlMs = 10 * 60 * 1000,
+    createdBy: string | null = null,
+  ): PairingRow {
     const id = randHex(8);
     const secret = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("hex");
     this.db
       .query(
-        "INSERT INTO pairings (id, secret, role, expires_at) VALUES (?, ?, ?, ?)",
+        "INSERT INTO pairings (id, secret, role, expires_at, created_by) VALUES (?, ?, ?, ?, ?)",
       )
-      .run(id, secret, role, Date.now() + ttlMs);
+      .run(id, secret, role, Date.now() + ttlMs, createdBy);
     return this.pairingById(id)!;
+  }
+
+  // Unused, unexpired pairing tokens, oldest first.
+  listPendingPairings(): PairingRow[] {
+    return this.db
+      .query(
+        "SELECT * FROM pairings WHERE used_at IS NULL AND expires_at > ? ORDER BY expires_at",
+      )
+      .all(Date.now()) as PairingRow[];
+  }
+
+  // Deletes unused pairing tokens (one id, or all when id is omitted).
+  // Returns how many were removed.
+  deletePendingPairings(id?: string): number {
+    const res =
+      id === undefined
+        ? this.db.query("DELETE FROM pairings WHERE used_at IS NULL").run()
+        : this.db
+            .query("DELETE FROM pairings WHERE id = ? AND used_at IS NULL")
+            .run(id);
+    return res.changes;
   }
 
   pairingById(id: string): PairingRow | null {
@@ -671,9 +722,13 @@ export class Store {
     boxPublicKey?: string;
   }): DeviceRow | null {
     const tx = this.db.transaction(() => {
+      // Tokens issued by a device that is now revoked are void, even if one
+      // slipped past the cleanup in revokeDevice.
       const consumed = this.db
         .query(
-          "UPDATE pairings SET used_at = ? WHERE id = ? AND used_at IS NULL",
+          `UPDATE pairings SET used_at = ? WHERE id = ? AND used_at IS NULL
+           AND (created_by IS NULL OR created_by IN
+             (SELECT id FROM devices WHERE revoked_at IS NULL))`,
         )
         .run(Date.now(), opts.pairingId);
       if (consumed.changes === 0) return null;
@@ -737,7 +792,7 @@ export class Store {
           a.zaloUid,
           a.displayName,
           a.avatarUrl,
-          a.credentialsJson,
+          this.encodeCredentials(slot, a.credentialsJson),
           Date.now(),
         );
       // Every account-creation path, including the CLI, grants the new slot
@@ -753,15 +808,69 @@ export class Store {
     return tx();
   }
 
+  // Rows leave the store with plaintext credentials_json; the encrypted
+  // form only ever exists on disk.
+  private decodeAccount(row: AccountRow): AccountRow {
+    return {
+      ...row,
+      credentials_json: decryptCredentials(
+        this.credentialsKey,
+        row.slot,
+        row.credentials_json,
+      ),
+    };
+  }
+
+  private encodeCredentials(slot: string, credentialsJson: string): string {
+    return this.credentialsKey === null
+      ? credentialsJson
+      : encryptCredentials(this.credentialsKey, slot, credentialsJson);
+  }
+
+  // Encrypts any plaintext credentials left from before a key was set.
+  // Each value is decrypted back and compared before the transaction
+  // commits, so a failure leaves the rows untouched.
+  private encryptLegacyCredentials() {
+    const key = this.credentialsKey;
+    if (key === null) return;
+    const rows = this.db
+      .query("SELECT slot, credentials_json FROM accounts")
+      .all() as { slot: string; credentials_json: string }[];
+    const legacy = rows.filter(
+      (r) => r.credentials_json !== "" && !isEncryptedCredentials(r.credentials_json),
+    );
+    if (legacy.length === 0) return;
+    const update = this.db.query(
+      "UPDATE accounts SET credentials_json = ? WHERE slot = ?",
+    );
+    this.db.transaction(() => {
+      for (const r of legacy) {
+        const sealed = encryptCredentials(key, r.slot, r.credentials_json);
+        if (decryptCredentials(key, r.slot, sealed) !== r.credentials_json) {
+          throw new Error(`credentials round-trip failed for ${r.slot}`);
+        }
+        update.run(sealed, r.slot);
+      }
+    })();
+    // secure_delete zeroed the old cells; rebuild and checkpoint so no
+    // freed page or WAL frame still holds the plaintext.
+    this.db.exec("VACUUM");
+    this.checkpoint();
+  }
+
   accountBySlot(slot: string): AccountRow | null {
-    return (this.db.query("SELECT * FROM accounts WHERE slot = ?").get(slot) ??
-      null) as AccountRow | null;
+    const row = this.db
+      .query("SELECT * FROM accounts WHERE slot = ?")
+      .get(slot) as AccountRow | null;
+    return row === null ? null : this.decodeAccount(row);
   }
 
   listAccounts(): AccountRow[] {
-    return this.db
-      .query("SELECT * FROM accounts ORDER BY created_at")
-      .all() as AccountRow[];
+    return (
+      this.db
+        .query("SELECT * FROM accounts ORDER BY created_at")
+        .all() as AccountRow[]
+    ).map((r) => this.decodeAccount(r));
   }
 
   setVaultKey(slot: string, publicKey: string, state: VaultState = "migrating") {
@@ -945,7 +1054,7 @@ export class Store {
   updateAccountCredentials(slot: string, credentialsJson: string) {
     this.db
       .query("UPDATE accounts SET credentials_json = ? WHERE slot = ?")
-      .run(credentialsJson, slot);
+      .run(this.encodeCredentials(slot, credentialsJson), slot);
   }
 
   updateAccountStatus(slot: string, status: string) {

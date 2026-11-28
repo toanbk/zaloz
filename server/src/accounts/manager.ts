@@ -2,6 +2,7 @@
 // messages/threads/events and broadcasts sequenced events to all connected
 // account channels of that slot.
 import type { Store } from "../store/db.ts";
+import { logSafeError } from "../security/audit.ts";
 import { AUTO_DELETE_TTLS } from "../gateway/types.ts";
 import { CallManager } from "./call_manager.ts";
 import type {
@@ -913,7 +914,7 @@ export class AccountManager {
         await gw.start();
       } catch (e) {
         this.store.updateAccountStatus(account.slot, "error");
-        console.error(`account ${account.slot} failed to start:`, e);
+        logSafeError("account failed to start", e, { slot: account.slot });
       }
     }
   }

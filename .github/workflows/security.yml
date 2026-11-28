@@ -51,7 +51,8 @@ jobs:
             test/review-fixes.test.ts \
             test/doctor.test.ts \
             test/local-mode.test.ts \
-            test/upload-staging.test.ts
+            test/upload-staging.test.ts \
+            test/security-hardening.test.ts
 
   advisory-and-secret-scan:
     name: Vulnerability & Secret Scanning (SSDF PW.3 / RV.1)

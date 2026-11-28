@@ -314,22 +314,45 @@ export async function pinnedHttpFetch(
   });
 }
 
-async function download(
+// `fetch`-shaped adapter over pinnedHttpFetch for callers that inject a
+// fetch function. It never follows redirects (the caller handles them).
+export function pinnedFetch(
+  input: string | URL | Request,
+  init?: RequestInit,
+): Promise<Response> {
+  const url = new URL(input instanceof Request ? input.url : String(input));
+  const headers: Record<string, string> = {};
+  new Headers(init?.headers).forEach((v, k) => {
+    headers[k] = v;
+  });
+  return pinnedHttpFetch(url, {
+    headers,
+    signal: init?.signal ?? undefined,
+  });
+}
+
+// Opens `raw` with the SSRF guard on every hop: each redirect target is
+// re-checked, DNS is pinned at connect time, and https->http downgrades are
+// refused. `headersFor` decides the headers per hop, so credentials can be
+// limited to the original origin. Returns the final 2xx response.
+export async function openGuardedResponse(
   raw: string,
-  outPath: string,
-  headers: Record<string, string>,
-): Promise<{ size: number; contentType: string }> {
+  headersFor: (url: URL) => Record<string, string>,
+  overall: AbortSignal,
+  // Test seam; production uses the DNS-pinned client.
+  fetcher?: typeof fetch,
+): Promise<Response> {
   let url = raw;
   let sawHttps = false;
   const mockBase = process.env.ZALOS_ZALO_MOCK_URL;
   const strictHttps =
     mockBase === undefined && process.env.ZALOS_ALLOW_INSECURE_MEDIA_HTTP !== "1";
-  const overall = AbortSignal.timeout(OVERALL_TIMEOUT_MS);
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
     const checked = await assertPublicUrl(url, {
       allowHttp: !sawHttps && !strictHttps,
     });
     if (checked.protocol === "https:") sawHttps = true;
+    const headers = headersFor(checked);
     // Abort if connect+headers takes longer than CONNECT_TIMEOUT_MS.
     const hopCtl = new AbortController();
     const hopTimer = setTimeout(() => hopCtl.abort(), CONNECT_TIMEOUT_MS);
@@ -338,13 +361,15 @@ async function download(
     try {
       const signal = AbortSignal.any([hopCtl.signal, overall]);
       res =
-        mockBase !== undefined
-          ? await mockGatewayFetch(mockBase)(checked, {
-              redirect: "manual",
-              headers,
-              signal,
-            })
-          : await pinnedHttpFetch(checked, { headers, signal });
+        fetcher !== undefined
+          ? await fetcher(checked, { redirect: "manual", headers, signal })
+          : mockBase !== undefined
+            ? await mockGatewayFetch(mockBase)(checked, {
+                redirect: "manual",
+                headers,
+                signal,
+              })
+            : await pinnedHttpFetch(checked, { headers, signal });
     } catch (e) {
       if (e instanceof RpcError) throw e;
       const name = (e as { name?: string }).name;
@@ -370,29 +395,84 @@ async function download(
       res.body?.cancel();
       throw new RpcError("error", `fetch failed: ${res.status}`);
     }
-    const len = Number(res.headers.get("content-length") ?? 0);
-    if (len > MAX_DOWNLOAD) {
-      res.body?.cancel();
-      throw new RpcError("error", "too large");
-    }
-    const writer = Bun.file(outPath).writer();
-    let size = 0;
-    try {
-      if (res.body === null) throw new RpcError("error", "empty body");
-      for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
-        size += chunk.length;
-        if (size > MAX_DOWNLOAD) throw new RpcError("error", "too large");
-        writer.write(chunk);
-      }
-    } finally {
-      await writer.end();
-    }
-    return {
-      size,
-      contentType: res.headers.get("content-type") ?? "application/octet-stream",
-    };
+    return res;
   }
   throw new RpcError("error", "too many redirects");
+}
+
+// Reads a guarded URL fully into memory, capped at `maxBytes`.
+export async function fetchGuardedBytes(
+  raw: string,
+  headersFor: (url: URL) => Record<string, string>,
+  maxBytes = MAX_DOWNLOAD,
+  fetcher?: typeof fetch,
+): Promise<{ data: Uint8Array; contentType: string }> {
+  const res = await openGuardedResponse(
+    raw,
+    headersFor,
+    AbortSignal.timeout(OVERALL_TIMEOUT_MS),
+    fetcher,
+  );
+  const len = Number(res.headers.get("content-length") ?? 0);
+  if (len > maxBytes) {
+    res.body?.cancel();
+    throw new RpcError("error", "too large");
+  }
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  if (res.body !== null) {
+    for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
+      size += chunk.length;
+      if (size > maxBytes) {
+        res.body.cancel().catch(() => {});
+        throw new RpcError("error", "too large");
+      }
+      chunks.push(chunk);
+    }
+  }
+  const data = new Uint8Array(size);
+  let off = 0;
+  for (const c of chunks) {
+    data.set(c, off);
+    off += c.length;
+  }
+  return {
+    data,
+    contentType: res.headers.get("content-type") ?? "application/octet-stream",
+  };
+}
+
+async function download(
+  raw: string,
+  outPath: string,
+  headers: Record<string, string>,
+): Promise<{ size: number; contentType: string }> {
+  const res = await openGuardedResponse(
+    raw,
+    () => headers,
+    AbortSignal.timeout(OVERALL_TIMEOUT_MS),
+  );
+  const len = Number(res.headers.get("content-length") ?? 0);
+  if (len > MAX_DOWNLOAD) {
+    res.body?.cancel();
+    throw new RpcError("error", "too large");
+  }
+  const writer = Bun.file(outPath).writer();
+  let size = 0;
+  try {
+    if (res.body === null) throw new RpcError("error", "empty body");
+    for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
+      size += chunk.length;
+      if (size > MAX_DOWNLOAD) throw new RpcError("error", "too large");
+      writer.write(chunk);
+    }
+  } finally {
+    await writer.end();
+  }
+  return {
+    size,
+    contentType: res.headers.get("content-type") ?? "application/octet-stream",
+  };
 }
 
 export type MediaHit = {

@@ -1,5 +1,6 @@
 // Composition root: store + gateways + tunnel + method tables.
 import { Store } from "./store/db.ts";
+import { logSafeError } from "./security/audit.ts";
 import { mkdirSync, rmSync } from "node:fs";
 import { AccountManager } from "./accounts/manager.ts";
 import { TunnelServer, type TunnelLimits } from "./tunnel/server.ts";
@@ -100,9 +101,7 @@ export function createZalosServer(opts: {
         await chain;
       } catch (e) {
         const raw = (e as { raw?: unknown }).raw;
-        console.error(
-          `login QR failed: ${String(e)}${raw === undefined ? "" : ` ${JSON.stringify(raw)}`}`,
-        );
+        logSafeError("login QR failed", e, raw === undefined ? {} : { raw });
         enqueue(() =>
           channel.sendEvent("loginQr.failed", { reason: String(e) }),
         );

@@ -106,8 +106,16 @@ export function registerControlMethods(
     "devices.revoke": async (ctx: ChannelContext, params) => {
       requireAdmin(ctx);
       const deviceId = String(params.deviceId ?? "");
-      if (ctx.store.deviceById(deviceId) === null) {
+      const target = ctx.store.deviceById(deviceId);
+      if (target === null || target.revoked_at !== null) {
         throw new RpcError("not_found", deviceId);
+      }
+      // Same guard as the CLI: never leave the server without an admin.
+      if (target.role === "admin" && ctx.store.adminCount() <= 1) {
+        throw new RpcError(
+          "conflict",
+          "refusing to revoke the last admin device",
+        );
       }
       ctx.store.revokeDevice(deviceId);
       for (const ch of ctx.server.connectionsForDevice(deviceId)) {
@@ -167,7 +175,11 @@ export function registerControlMethods(
     "pairing.create": async (ctx: ChannelContext, params) => {
       requireAdmin(ctx);
       const role = params.role === "admin" ? "admin" : "member";
-      const pairing = ctx.store.createPairing(role);
+      const pairing = ctx.store.createPairing(
+        role,
+        undefined,
+        ctx.channel.deviceId,
+      );
       let host = ctx.server.listenHost ?? "127.0.0.1";
       let port = ctx.server.boundPort;
       if (host === "0.0.0.0" || host === "::") {

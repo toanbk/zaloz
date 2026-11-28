@@ -61,7 +61,6 @@ export type InboundMessage =
 export class Assembler {
   private pending = new Map<number, Pending>();
   private blobDir: string;
-  private blobCounter = 0;
 
   constructor(blobDir: string) {
     this.blobDir = blobDir;
@@ -99,7 +98,9 @@ export class Assembler {
     } else {
       if (p.size > BLOB_LIMIT) throw new FrameError("blob limit exceeded");
       if (p.writer === undefined) {
-        p.filePath = join(this.blobDir, `up-${Date.now()}-${this.blobCounter++}`);
+        // Random name: the counter is per connection, so time+counter could
+        // collide across connections sharing blobDir.
+        p.filePath = join(this.blobDir, `up-${crypto.randomUUID()}`);
         p.writer = Bun.file(p.filePath).writer();
       }
       p.writer.write(chunk);
