@@ -100,6 +100,7 @@ Phép thử WebSocket phải dùng HTTP/1.1; qua HTTP/2 lệnh upgrade sẽ tr�
 | `ZALOS_TAILSCALE_SOCKET` | socket hệ thống | Đường dẫn socket của tailscaled (chế độ sidecar). |
 | `ZALOS_RTC_PORT_MIN` / `ZALOS_RTC_PORT_MAX` | `40000` / `40050` | Dải UDP cho media gateway của cuộc gọi. Publish đúng dải này. |
 | `ZALOS_ICE_SERVERS` | STUN của Google | Mảng JSON các object `RTCIceServer` cho media gateway của cuộc gọi. |
+| `ZALOS_CREDENTIALS_KEY_FILE` | không đặt | Đường dẫn tới key 32 byte (`openssl rand -hex 32`, quyền 0600, nằm ngoài thư mục data). Khi đặt, cookie Zalo và secret OA được mã hóa khi lưu; hãy backup DB và key trước. |
 | `ZALOS_MEDIA_ALLOWLIST_ONLY` | không đặt | `1` = chỉ tải media từ danh sách cho phép của Zalo/CDN. |
 | `ZALOS_ALLOW_INSECURE_MEDIA_HTTP` | không đặt | `1` cho phép media qua HTTP thường (chỉ dùng cho test). |
 | `ZALOS_AUDIT_LOG` | không đặt | `1` bật audit log có cấu trúc. |
@@ -113,6 +114,8 @@ Phép thử WebSocket phải dùng HTTP/1.1; qua HTTP/2 lệnh upgrade sẽ tr�
 ```bash
 docker exec <c> zalos devices list --all
 docker exec <c> zalos devices revoke <deviceId>
+docker exec <c> zalos pairings list            # mã ghép nối chưa dùng
+docker exec <c> zalos pairings revoke --all     # hủy các mã đó
 docker exec <c> zalos accounts list
 docker exec <c> zalos pair --role member      # mã ghép cặp cho thiết bị khác
 docker exec <c> zalos doctor

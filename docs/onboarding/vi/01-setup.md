@@ -88,6 +88,7 @@ bun test                   # khoảng 390 test, mất ~45 giây
 | `doctor` | Chạy các bước kiểm tra gia cố của host/container. |
 | `health` | Healthcheck cho container (mở kết nối TCP tới địa chỉ đang listen). |
 | `devices list [--all] \| revoke [--force] <id>` | Quản lý thiết bị đã ghép cặp. |
+| `pairings list \| revoke <id\|--all>` | Liệt kê hoặc hủy mã ghép nối chưa dùng. |
 | `accounts list \| add \| add-oa \| remove <slot>` | Quản lý tài khoản Zalo (`add` = đăng nhập bằng QR trên terminal). |
 | `fake incoming <slot> <threadId> <text> \| fake emit <slot> <json>` | Bơm sự kiện vào fake gateway (chỉ dùng khi dev). |
 | `vault reset --yes` | Xoá trạng thái vault (nguy hiểm). |

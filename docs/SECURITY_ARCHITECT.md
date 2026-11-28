@@ -54,6 +54,8 @@ flowchart LR
 - **Route binding:** Every channel binds its route into the Noise prologue (`zalos/1/pair/<id>`, `zalos/1/control`, `zalos/1/account/<slot>`), preventing cross-channel replay.
 - **Server identity pinning:** Pairing URIs (`zalos://pair?d=<base64url>`) carry the server's 32-byte static public key, a 32-byte single-use pairing secret (10-minute default TTL), host, and port.
 - **Device credentials:** Completing `pair.complete` transactionally consumes the pairing token, creates the device record, and issues a unique 32-byte per-device PSK.
+- **Pairing tokens follow their issuer:** Each RPC-issued token records the issuing device (`created_by`). Revoking a device deletes its unused tokens, and `pair.complete` refuses any token whose issuer is revoked, so a stolen admin device cannot come back through a token minted before revocation. `zalos pairings list | revoke <id|--all>` shows and cancels pending tokens. `devices.revoke` refuses to remove the last admin, matching the CLI.
+- **Confirm before pairing:** The app shows the server address and the server key fingerprint before it connects to a scanned or pasted code; `zalos pair` prints the same fingerprint for comparison.
 - **Pre-auth uniform errors:** Unknown routes, unknown slots, invalid pairings, and failed handshakes close uniformly with `4001` (`CLOSE_AUTH`) without leaking existence.
 
 ```mermaid
@@ -97,7 +99,7 @@ Implemented in `crates/zalos-vault` using **RFC 9180 HPKE** (`DHKEM(X25519, HKDF
   - **Per-slot versioned keys:** Derived via HKDF-SHA256 with domain separation:
     - Generation 1 (`kv = 1`): `zalos/vault/1/<slot>`
     - Rotated generations (`kv >= 2`): `zalos/vault/2/<slot>/kv/<kv>`
-  - **Root transfer:** Either out-of-band via local QR append, or via `vault.request` / `vault.grant` where the admin verifies the recipient's locally recomputed box-key fingerprint before HPKE-wrapping the root with device-ID AAD.
+  - **Root transfer:** Only via `vault.request` / `vault.grant`, where the admin verifies the recipient's locally recomputed box-key fingerprint before HPKE-wrapping the root with device-ID AAD. In-app pairing codes no longer carry the root, because the code is shown as a QR and copied to the clipboard while the root never expires. Codes from older builds that still carry a `vault` field are accepted.
 - **Atomic, resumable cutover (`vault.setKey`):**
   1. Serialized per slot via `withMediaCacheLock`.
   2. All cached media is sealed to `.sealing` staging files and `fsync`ed before touching the database.
@@ -138,6 +140,9 @@ flowchart TD
 - **Connection-time DNS pinning:** `pinnedHttpFetch` validates every resolved IP inside the socket `lookup` callback using `ipaddr.js` (unwrapping IPv4-mapped, compatible, 6to4, NAT64, and RFC 6145 forms and blocking loopback, RFC 1918, CGNAT/Tailscale, link-local, and site-local ranges), eliminating two-stage DNS rebinding TOCTOU.
 - **Protocol & redirect hygiene:** Redirects are manual (max 5 hops), every hop is revalidated, and `HTTPS → HTTP` downgrades are refused unconditionally.
 - **Hybrid egress mode:** Allows HTTPS to public hosts (for external link previews) while restricting Zalo session cookies strictly to recognized Zalo hosts; setting `ZALOS_MEDIA_ALLOWLIST_ONLY=1` locks outbound media strictly to Zalo/CDN domains.
+- **One guarded fetch path:** Personal-account media (`zca.ts`), Official Account media (`oa.ts`) and the media cache (`media.ts`) all re-check every redirect hop and connect through the DNS-pinned client. The OA access token is sent only to the origin first requested, never to a redirect target on another origin, and OA media responses are capped at 25 MiB.
+- **Credentials at rest:** With `ZALOS_CREDENTIALS_KEY_FILE` set (32 random bytes as hex or base64, stored outside the data directory, mode 0600), `accounts.credentials_json` (Zalo cookies, IMEI, OA app secret and tokens) is sealed with AES-256-GCM bound to the account slot. Existing plaintext rows are encrypted on the next start, then the database is vacuumed and checkpointed. Without the key, credentials stay plaintext and `zalos doctor` warns. Losing the key means logging the accounts in again.
+- **Web client key storage:** On the web build, `flutter_secure_storage` keeps its wrapping key in `localStorage` beside the data, so device keys and the vault root are only as safe as the page origin. Prefer the native apps for devices that hold the vault root.
 - **Zalo session cookie scoping (`packages/zalo-sdk/src/core/cookies.ts`):** Zalo's login service sets session cookies for sibling hosts (for example `id.zalo.me` setting cookies for `chat.zalo.me`). The SDK cookie jar accepts such a cross-host `Domain` only when it is a Zalo domain (`zalo.me`, `zaloapp.com`, `zadn.vn`, `zdn.vn` and their subdomains); any other cross-domain `Set-Cookie` is dropped, and cookies are only sent to hosts that domain-match them.
 
 ### Durable Idempotency

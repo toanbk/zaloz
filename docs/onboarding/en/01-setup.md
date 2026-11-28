@@ -88,6 +88,7 @@ The CLI entry is `server/src/cli.ts` (`bun run src/cli.ts <command>`, or the
 | `doctor` | Run the host/container hardening checks. |
 | `health` | Container healthcheck (TCP connect to the listen address). |
 | `devices list [--all] \| revoke [--force] <id>` | Manage paired devices. |
+| `pairings list \| revoke <id\|--all>` | List or cancel unused pairing codes. |
 | `accounts list \| add \| add-oa \| remove <slot>` | Manage Zalo accounts (`add` = QR login in the terminal). |
 | `fake incoming <slot> <threadId> <text> \| fake emit <slot> <json>` | Inject events into the fake gateway (dev only). |
 | `vault reset --yes` | Destroy vault state (dangerous). |

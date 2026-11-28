@@ -100,6 +100,7 @@ The WebSocket check must use HTTP/1.1; over HTTP/2 the upgrade returns 404.
 | `ZALOS_TAILSCALE_SOCKET` | system socket | tailscaled socket path (sidecar mode). |
 | `ZALOS_RTC_PORT_MIN` / `ZALOS_RTC_PORT_MAX` | `40000` / `40050` | UDP range for the call media gateway. Publish the same range. |
 | `ZALOS_ICE_SERVERS` | Google STUN | JSON array of `RTCIceServer` objects for the call media gateway. |
+| `ZALOS_CREDENTIALS_KEY_FILE` | unset | Path to a 32-byte key (`openssl rand -hex 32`, mode 0600, outside the data dir). Set = Zalo cookies and OA secrets are encrypted at rest; back up the DB and the key first. |
 | `ZALOS_MEDIA_ALLOWLIST_ONLY` | unset | `1` = media fetches only to the Zalo/CDN allowlist. |
 | `ZALOS_ALLOW_INSECURE_MEDIA_HTTP` | unset | `1` allows plain-HTTP media (tests only). |
 | `ZALOS_AUDIT_LOG` | unset | `1` enables the structured audit log. |
@@ -113,6 +114,8 @@ The WebSocket check must use HTTP/1.1; over HTTP/2 the upgrade returns 404.
 ```bash
 docker exec <c> zalos devices list --all
 docker exec <c> zalos devices revoke <deviceId>
+docker exec <c> zalos pairings list            # unused pairing codes
+docker exec <c> zalos pairings revoke --all     # cancel them
 docker exec <c> zalos accounts list
 docker exec <c> zalos pair --role member      # pairing code for another device
 docker exec <c> zalos doctor
