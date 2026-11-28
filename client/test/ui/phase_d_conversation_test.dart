@@ -97,6 +97,8 @@ void main() {
     await _openInfo(tester, 'u02');
     expect(byKey('infoLabel-2'), findsOneWidget);
 
+    // The info pane is a lazy list; scroll the row into the tree first.
+    await revealIn(tester, 'infoPane', 'infoLabels');
     await tapKey(tester, 'infoLabels');
     expect(byKey('labelsSheet'), findsOneWidget);
     expect(byKey('labelAssign-1'), findsOneWidget);
@@ -142,6 +144,7 @@ void main() {
   testWidgets('auto-delete: current value is shown and each TTL is applied', (tester) async {
     final h = await pumpZalos(tester, size: expanded);
     await _openInfo(tester, 'u02');
+    await revealIn(tester, 'infoPane', 'infoAutoDelete');
     expect(find.descendant(of: byKey('infoAutoDelete'), matching: find.text('Tắt')), findsOneWidget);
 
     await tapKey(tester, 'infoAutoDelete');

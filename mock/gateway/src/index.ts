@@ -195,11 +195,15 @@ async function oaHttp(req: Request, host: string, rest: string): Promise<Respons
       return json({ error: -230, message: "user not interacted recently" });
     }
     // Journal the send via the WireMock stub, then mirror it into the
-    // inbox as an outbound message (src 1) the next poll can see.
+    // inbox as an outbound message (src 1) the next poll can see. The
+    // token is forwarded so the journal shows how the send authenticated.
     const res = await proxy(
       new Request(req.url, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: {
+          "content-type": "application/json",
+          ...(bearer !== "" ? { access_token: bearer } : {}),
+        },
         body: JSON.stringify(body),
       }),
       new URL(req.url),

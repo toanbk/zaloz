@@ -61,6 +61,8 @@ void main() {
     await tapKey(tester, 'infoSearch');
     expect(byKey('chatSearchField'), findsOneWidget);
     await tapKey(tester, 'chatSearchClose', scroll: false);
+    // The info pane is a lazy list; scroll the delete row into the tree.
+    await revealIn(tester, 'infoPane', 'infoDelete');
     await tapKey(tester, 'infoDelete');
     await tapKey(tester, 'confirmOk', scroll: false);
     expect(h.main.threads.value.any((t) => t.id == 'u10'), isFalse);
