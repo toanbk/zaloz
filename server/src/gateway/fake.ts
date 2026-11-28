@@ -3,6 +3,11 @@ import { RpcError } from "../tunnel/rpc.ts";
 import { createFakeExtendedMethods } from "./fake_extended.ts";
 import { AUTO_DELETE_TTLS } from "./types.ts";
 import type {
+  PhoneSyncHooks,
+  PhoneSyncRequest,
+  PhoneSyncResult,
+  PhoneSyncStatus,
+  PhoneSyncTerminal,
   AccountStatus,
   ArchivedChatList,
   AutoDeleteChat,
@@ -225,6 +230,7 @@ export class FakeGateway implements ZaloGateway {
       "profileSettings",
       "businessTools",
       "mediaStore",
+      "phoneSync",
       "e2ee",
     ];
   }
@@ -1279,6 +1285,46 @@ export class FakeGateway implements ZaloGateway {
   async groupHistory(groupId: string, count: number) {
     this.calls.push({ method: "groupHistory", args: [groupId, count] });
     return { messages: this.historyMessages, more: this.historyMore };
+  }
+
+  // Scripted phone sync: each step is a status or a batch of messages;
+  // the session ends with `phoneSyncResult`. `phoneSyncGate`, when set,
+  // is awaited before the first step so tests can observe a running sync.
+  phoneSyncSteps: (PhoneSyncStatus | Message[])[] = [
+    "requested",
+    "waiting_confirm",
+    "receiving",
+  ];
+  phoneSyncResult: PhoneSyncTerminal = "done";
+  phoneSyncGate: Promise<void> | null = null;
+  async syncPhoneHistory(
+    req: PhoneSyncRequest,
+    hooks: PhoneSyncHooks,
+    signal: AbortSignal,
+  ): Promise<PhoneSyncResult> {
+    this.calls.push({ method: "syncPhoneHistory", args: [req] });
+    if (this.phoneSyncGate !== null) {
+      await Promise.race([
+        this.phoneSyncGate,
+        new Promise<void>((r) => signal.addEventListener("abort", () => r())),
+      ]);
+    }
+    let batches = 0;
+    let messages = 0;
+    for (const step of this.phoneSyncSteps) {
+      if (signal.aborted) {
+        hooks.onStatus("cancelled");
+        return { status: "cancelled", batches, messages };
+      }
+      if (typeof step === "string") hooks.onStatus(step);
+      else {
+        batches++;
+        messages += step.length;
+        hooks.onMessages(step);
+      }
+    }
+    hooks.onStatus(this.phoneSyncResult);
+    return { status: this.phoneSyncResult, batches, messages };
   }
 
   async fullAvatar(uid: string): Promise<string> {

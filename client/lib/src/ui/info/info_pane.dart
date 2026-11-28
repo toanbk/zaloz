@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -44,8 +46,67 @@ class _InfoPaneState extends ConsumerState<InfoPane> {
   final Set<String> _collapsed = {};
   bool _avatarOpening = false;
 
+  /// Latest phone sync progress for this thread; null when none ran here.
+  PhoneSyncEvent? _phoneSync;
+  StreamSubscription<PhoneSyncEvent>? _phoneSyncSub;
+
   AccountSession get session => widget.session;
   OpenThread get thread => widget.thread;
+
+  @override
+  void initState() {
+    super.initState();
+    _phoneSyncSub = session.phoneSync.listen(_onPhoneSync);
+  }
+
+  @override
+  void dispose() {
+    unawaited(_phoneSyncSub?.cancel());
+    super.dispose();
+  }
+
+  void _onPhoneSync(PhoneSyncEvent e) {
+    if (!mounted || e.threadId != thread.id) return;
+    setState(() => _phoneSync = e);
+    final message = switch (e.status) {
+      PhoneSyncStatus.done => e.added > 0 ? context.tr('phoneSyncDone', [e.added]) : context.tr('phoneSyncNothing'),
+      PhoneSyncStatus.rejected => context.tr('phoneSyncRejected'),
+      PhoneSyncStatus.busy => context.tr('phoneSyncBusy'),
+      PhoneSyncStatus.timeout => context.tr('phoneSyncTimeout'),
+      PhoneSyncStatus.failed => context.tr('phoneSyncFailed'),
+      PhoneSyncStatus.cancelled => context.tr('phoneSyncCancelled'),
+      _ => null,
+    };
+    if (message != null) zToast(context, message);
+  }
+
+  bool get _phoneSyncRunning => _phoneSync != null && !_phoneSync!.status.isFinal;
+
+  String _phoneSyncSubtitle() {
+    final s = _phoneSync;
+    if (s == null || s.status.isFinal) return context.tr('phoneSyncHint');
+    final progress = switch (s.status) {
+      PhoneSyncStatus.waitingConfirm => context.tr('phoneSyncWaiting'),
+      PhoneSyncStatus.receiving => context.tr('phoneSyncReceiving', [s.received]),
+      _ => context.tr('phoneSyncRequested'),
+    };
+    return '$progress · ${context.tr('phoneSyncCancelHint')}';
+  }
+
+  Future<void> _togglePhoneSync() async {
+    try {
+      if (_phoneSyncRunning) {
+        await session.cancelPhoneSync();
+      } else {
+        setState(() => _phoneSync = PhoneSyncEvent(threadId: thread.id, status: PhoneSyncStatus.requested, received: 0, added: 0));
+        await session.startPhoneSync(thread.id);
+      }
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _phoneSync = null);
+      zToast(context, context.tr('phoneSyncFailed'));
+    }
+  }
 
   Thread? _current(List<Thread> threads) {
     for (final t in threads) {
@@ -689,6 +750,17 @@ class _InfoPaneState extends ConsumerState<InfoPane> {
                     },
                   ),
                 ],
+                if (!group && caps.contains(AccountCapability.phoneSync))
+                  ZRow(
+                    key: const Key('infoPhoneSync'),
+                    icon: ZIcons.smartphone,
+                    title: context.tr('phoneSyncTitle'),
+                    subtitle: _phoneSyncSubtitle(),
+                    trailing: _phoneSyncRunning
+                        ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                        : null,
+                    onTap: _togglePhoneSync,
+                  ),
                 if (caps.contains(AccountCapability.mediaStore))
                   ZRow(
                     key: const Key('infoMediaStore'),

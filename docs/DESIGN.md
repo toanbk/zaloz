@@ -222,6 +222,22 @@ device B as a normal event, and is also what Zalo echoes to the phone app.
   `getGroupMembersInfo`, and caches member profiles for `users.info`.
 - `accounts.logout {slot}` calls the Zalo logout, wipes the stored
   credentials and leaves the row as `needs_login`.
+- `sync.phoneHistory {threadId}` -> `{started: true}` pulls older 1-1
+  history from the phone through Zalo's phone -> web sync (WS cmd 590/591,
+  `transfer_sync2` controls), the flow behind Zalo Web's "sync messages".
+  The user confirms on the phone. Each call asks for up to 500 messages
+  older than the oldest stored one, so repeated calls walk further back;
+  one sync runs per account (`conflict` otherwise), and
+  `sync.phoneHistoryCancel {}` -> `{cancelled}` stops it. Progress is the
+  transient (unsequenced) event `history.phoneSync {threadId, status,
+  received, added}` with `status` in `requested`, `waiting_confirm`,
+  `receiving`, then one of `done`, `rejected`, `busy`, `failed`, `timeout`,
+  `cancelled`. Messages are stored read, like other backfill, and the
+  thread emits `thread.updated`. Batches are decrypted with Zalo's own
+  `libzproto` WebAssembly module, fetched at first use from Zalo Web's
+  public assets through the SSRF guard and checked against a pinned sha256
+  (`ZALOS_SYNC_WASM_URL` / `ZALOS_SYNC_WASM_SHA256` override both); it is
+  never vendored.
 - Typing events carry `displayName` when the profiles cache knows the sender.
   `friendEvent` broadcasts `contacts.changed`; group update events apply
   rename/avatar changes and emit `thread.updated`.`

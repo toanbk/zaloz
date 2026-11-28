@@ -106,6 +106,7 @@ The WebSocket check must use HTTP/1.1; over HTTP/2 the upgrade returns 404.
 | `ZALOS_AUDIT_LOG` | unset | `1` enables the structured audit log. |
 | `ZALOS_OA_POLL_MS` / `ZALOS_OA_POLL_IDLE_MS` | `5000` / `30000` | Official Account polling intervals. |
 | `ZALOS_ZCA_DISPLACED_MS` | `300000` | Wait before reconnecting after Zalo Web was opened elsewhere. |
+| `ZALOS_SYNC_WASM_URL` / `ZALOS_SYNC_WASM_SHA256` | pinned Zalo Web build | Source and sha256 (64 hex) of Zalo's `libzproto` WebAssembly used by "sync history from phone". Set both together only when Zalo ships a new build. The server downloads it from `chat.zalo.me` on first use (allowed by the egress allowlist) and refuses it if the hash differs; it is never stored in the repo. |
 | `ZALOS_ZALO_MOCK_URL` | unset | Point the gateway at the offline mock (dev/e2e). |
 | `TZ` | `Asia/Ho_Chi_Minh` in compose | Container time zone. |
 

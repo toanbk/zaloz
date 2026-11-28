@@ -677,6 +677,21 @@ class FakeSession implements AccountSession {
 
   void emitTyping(String threadId, String userId) => _typing.add(TypingEvent(threadId: threadId, userId: userId));
 
+  final StreamController<PhoneSyncEvent> _phoneSync = StreamController.broadcast();
+  final List<String> phoneSyncsStarted = [];
+  int phoneSyncCancels = 0;
+
+  @override
+  Stream<PhoneSyncEvent> get phoneSync => _phoneSync.stream;
+
+  void emitPhoneSync(PhoneSyncEvent e) => _phoneSync.add(e);
+
+  @override
+  Future<void> startPhoneSync(String threadId) async => phoneSyncsStarted.add(threadId);
+
+  @override
+  Future<void> cancelPhoneSync() async => phoneSyncCancels++;
+
   Message msg(
     String threadId,
     ThreadType type,

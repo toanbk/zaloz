@@ -1561,6 +1561,17 @@ export class Store {
     return rows;
   }
 
+  // Timestamp of the oldest stored message in a thread, or null.
+  oldestMessageTs(slot: string, threadId: string, threadType: string): number | null {
+    const row = this.db
+      .query(
+        `SELECT MIN(ts) ts FROM messages
+         WHERE slot = ? AND thread_id = ? AND thread_type = ?`,
+      )
+      .get(slot, threadId, threadType) as { ts: number | null };
+    return row.ts;
+  }
+
   countMessages(slot: string, threadId: string, threadType: string): number {
     const row = this.db
       .query(

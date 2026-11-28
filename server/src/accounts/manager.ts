@@ -6,6 +6,7 @@ import { logSafeError } from "../security/audit.ts";
 import { AUTO_DELETE_TTLS } from "../gateway/types.ts";
 import { CallManager } from "./call_manager.ts";
 import type {
+  PhoneSyncStatus,
   ArchivedChatList,
   AutoDeleteChat,
   BankAccount,
@@ -750,6 +751,7 @@ export class AccountManager {
     opts: { credentials: Credentials; self: GatewaySelf },
   ): Promise<{ slot: string }> {
     this.calls.clearSlot(slot);
+    this.cancelPhoneSync(slot);
     enableAccountMedia(this.store.dir, slot);
     const prev = this.gateways.get(slot);
     this.gateways.delete(slot);
@@ -782,6 +784,7 @@ export class AccountManager {
 
   async removeAccount(slot: string) {
     this.calls.clearSlot(slot);
+    this.cancelPhoneSync(slot);
     this.stopAutoDeleteSweeper(slot);
     this.stopTtlSweeper(slot);
     // A sweep queued before the timers stopped must finish before its rows
@@ -1513,6 +1516,7 @@ export class AccountManager {
   // accounts.logout: log out at Zalo, wipe the credentials, keep the row
   // as needs_login so the client can re-add cleanly.
   async logoutAccount(slot: string) {
+    this.cancelPhoneSync(slot);
     // Let a queued sweep finish before the session is torn down, so it
     // cannot write events after the account has been stopped.
     await this.awaitSweeps(slot);
@@ -2082,6 +2086,84 @@ export class AccountManager {
     return p;
   }
 
+  // Phone history sync for a 1-1 thread: one session per slot. Each click
+  // asks for up to PHONE_SYNC_LIMIT messages older than the oldest stored
+  // one, so repeated syncs walk further back. Progress is broadcast as
+  // `history.phoneSync` (transient, not in the event log); ingested
+  // messages are persisted read, like other backfill.
+  private phoneSyncs = new Map<
+    string,
+    { threadId: string; ctl: AbortController; done: Promise<void> }
+  >();
+
+  startPhoneSync(slot: string, threadId: string): { started: true } {
+    const gw = this.gateway(slot);
+    if (gw.syncPhoneHistory === undefined) {
+      throw new RpcError("not_supported", "phone sync unavailable");
+    }
+    if (threadId === gw.self.uid) {
+      throw new RpcError("bad_request", "cannot sync the self thread");
+    }
+    if (this.phoneSyncs.has(slot)) {
+      throw new RpcError("conflict", "a phone sync is already running");
+    }
+    const sync = gw.syncPhoneHistory.bind(gw);
+    const before =
+      this.store.oldestMessageTs(slot, threadId, "user") ?? Date.now();
+    const ctl = new AbortController();
+    let added = 0;
+    let received = 0;
+    const report = (status: PhoneSyncStatus) => {
+      this.tunnel.broadcastAccount(slot, "history.phoneSync", {
+        threadId,
+        status,
+        received,
+        added,
+      });
+    };
+    const done = (async () => {
+      try {
+        await sync(
+          { threadId, before, limit: PHONE_SYNC_LIMIT },
+          {
+            onStatus: report,
+            onMessages: (messages) => {
+              let n = 0;
+              for (const m of messages) {
+                if (m.threadId !== threadId || m.threadType !== "user") continue;
+                received++;
+                if (this.ingestHistory(slot, m, { unread: false })) n++;
+              }
+              added += n;
+              if (n > 0) this.threadUpdated(slot, threadId, "user");
+            },
+          },
+          ctl.signal,
+        );
+      } catch (e) {
+        logSafeError("phone sync", e);
+        report("failed");
+      } finally {
+        if (added > 0) this.store.checkpoint();
+        this.phoneSyncs.delete(slot);
+      }
+    })();
+    this.phoneSyncs.set(slot, { threadId, ctl, done });
+    return { started: true };
+  }
+
+  cancelPhoneSync(slot: string): { cancelled: boolean } {
+    const s = this.phoneSyncs.get(slot);
+    if (s === undefined) return { cancelled: false };
+    s.ctl.abort();
+    return { cancelled: true };
+  }
+
+  // Test seam: resolves when the slot's running phone sync has finished.
+  async phoneSyncSettled(slot: string): Promise<void> {
+    await this.phoneSyncs.get(slot)?.done;
+  }
+
   // users.avatar: full-size avatar url, cached for 24 h in profiles
   // (kind full_avatar).
   async userAvatar(slot: string, uid: string): Promise<string> {
@@ -2500,6 +2582,8 @@ export class AccountManager {
 
 // Upper bound of one on-demand group history fetch (messages).
 const GROUP_HISTORY_MAX = 500;
+// Messages asked from the phone per sync click.
+const PHONE_SYNC_LIMIT = 500;
 
 // Label wire shape -> clear labels table row.
 function labelRow(l: Label) {

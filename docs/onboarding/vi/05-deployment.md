@@ -106,6 +106,7 @@ Phép thử WebSocket phải dùng HTTP/1.1; qua HTTP/2 lệnh upgrade sẽ tr�
 | `ZALOS_AUDIT_LOG` | không đặt | `1` bật audit log có cấu trúc. |
 | `ZALOS_OA_POLL_MS` / `ZALOS_OA_POLL_IDLE_MS` | `5000` / `30000` | Chu kỳ poll của Official Account. |
 | `ZALOS_ZCA_DISPLACED_MS` | `300000` | Thời gian chờ trước khi kết nối lại khi Zalo Web bị mở ở nơi khác. |
+| `ZALOS_SYNC_WASM_URL` / `ZALOS_SYNC_WASM_SHA256` | bản Zalo Web đã ghim | Nguồn và sha256 (64 ký tự hex) của WebAssembly `libzproto` của Zalo, dùng cho "đồng bộ lịch sử từ điện thoại". Chỉ đặt cả hai cùng lúc khi Zalo ra bản mới. Server tải file từ `chat.zalo.me` ở lần dùng đầu (nằm trong danh sách egress cho phép) và từ chối nếu hash khác; file không bao giờ được lưu vào repo. |
 | `ZALOS_ZALO_MOCK_URL` | không đặt | Trỏ gateway tới mock offline (dev/e2e). |
 | `TZ` | `Asia/Ho_Chi_Minh` trong compose | Múi giờ của container. |
 

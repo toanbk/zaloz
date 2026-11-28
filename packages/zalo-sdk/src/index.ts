@@ -28,4 +28,6 @@ export * from "./apis/profile.ts";
 export * from "./apis/stickers.ts";
 export * from "./apis/zcall-bridge.ts";
 
+export * from "./sync/index.ts";
+
 export * from "./client.ts";

@@ -145,6 +145,16 @@ abstract class AccountSession {
 
   Stream<TypingEvent> get typing;
 
+  /// Progress of phone history syncs on this account (`history.phoneSync`).
+  Stream<PhoneSyncEvent> get phoneSync;
+
+  /// Asks the phone for older history of the 1-1 thread [threadId]; the
+  /// user confirms on the phone and progress arrives on [phoneSync].
+  Future<void> startPhoneSync(String threadId);
+
+  /// Stops the running phone sync, if any.
+  Future<void> cancelPhoneSync();
+
   Future<void> sendText(
     String threadId,
     ThreadType type,

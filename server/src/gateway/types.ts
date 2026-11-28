@@ -641,6 +641,41 @@ export type GatewayVoipEvent = {
   data: Record<string, unknown>;
 };
 
+// Progress of a phone history sync, in order: requested ->
+// waiting_confirm -> receiving -> one terminal status.
+export const PHONE_SYNC_TERMINAL = [
+  "done",
+  "rejected",
+  "busy",
+  "failed",
+  "timeout",
+  "cancelled",
+] as const;
+export type PhoneSyncTerminal = (typeof PHONE_SYNC_TERMINAL)[number];
+export type PhoneSyncStatus =
+  | "requested"
+  | "waiting_confirm"
+  | "receiving"
+  | PhoneSyncTerminal;
+
+export type PhoneSyncRequest = {
+  threadId: string;
+  // Only messages older than this (ms) are asked for.
+  before: number;
+  limit: number;
+};
+
+export type PhoneSyncHooks = {
+  onStatus(status: PhoneSyncStatus): void;
+  onMessages(messages: Message[]): void;
+};
+
+export type PhoneSyncResult = {
+  status: PhoneSyncTerminal;
+  batches: number;
+  messages: number;
+};
+
 export type GatewayEvents = {
   message: [message: Message];
   typing: [t: { threadId: string; threadType: ThreadType; userId: string }];
@@ -991,6 +1026,15 @@ export interface ZaloGateway {
     groupId: string,
     count: number,
   ): Promise<{ messages: Message[]; more: boolean }>;
+  // Pulls older 1-1 history from the phone (Zalo sync-v2): the user
+  // confirms on the phone, batches stream in through `hooks.onMessages`.
+  // Resolves with the final status; never throws for phone-side outcomes.
+  // Optional: kinds without a phone leave it undefined.
+  syncPhoneHistory?(
+    req: PhoneSyncRequest,
+    hooks: PhoneSyncHooks,
+    signal: AbortSignal,
+  ): Promise<PhoneSyncResult>;
   userInfo(uids: string[]): Promise<UserInfo[]>;
   // Full-size profile avatar url (zca getFullAvatar). Optional: kinds
   // without it leave it undefined.

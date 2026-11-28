@@ -80,6 +80,9 @@ enum AccountCapability {
   businessTools,
   mediaStore,
   e2ee,
+
+  /// Pull older 1-1 history from the phone (user confirms on the phone).
+  phoneSync,
 }
 
 enum CallMediaKind { voice, video }
@@ -907,6 +910,31 @@ class LoginQrDone extends LoginQrEvent {
 class LoginQrFailed extends LoginQrEvent {
   const LoginQrFailed(this.reason);
   final String reason;
+}
+
+/// Progress of a phone history sync (`history.phoneSync`).
+enum PhoneSyncStatus {
+  requested,
+  waitingConfirm,
+  receiving,
+  done,
+  rejected,
+  busy,
+  failed,
+  timeout,
+  cancelled;
+
+  bool get isFinal => index >= done.index;
+}
+
+class PhoneSyncEvent {
+  const PhoneSyncEvent({required this.threadId, required this.status, required this.received, required this.added});
+  final String threadId;
+  final PhoneSyncStatus status;
+
+  /// Messages received from the phone so far, and how many were new.
+  final int received;
+  final int added;
 }
 
 class TypingEvent {

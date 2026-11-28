@@ -752,6 +752,25 @@ TypingEvent typingEventFromJson(Json json) => TypingEvent(
       userId: _string(json['userId']),
     );
 
+PhoneSyncEvent phoneSyncEventFromJson(Json json) => PhoneSyncEvent(
+      threadId: _string(json['threadId']),
+      status: _phoneSyncStatus(_string(json['status'])),
+      received: _int(json['received']),
+      added: _int(json['added']),
+    );
+
+PhoneSyncStatus _phoneSyncStatus(String wire) => switch (wire) {
+      'requested' => PhoneSyncStatus.requested,
+      'waiting_confirm' => PhoneSyncStatus.waitingConfirm,
+      'receiving' => PhoneSyncStatus.receiving,
+      'done' => PhoneSyncStatus.done,
+      'rejected' => PhoneSyncStatus.rejected,
+      'busy' => PhoneSyncStatus.busy,
+      'timeout' => PhoneSyncStatus.timeout,
+      'cancelled' => PhoneSyncStatus.cancelled,
+      _ => PhoneSyncStatus.failed,
+    };
+
 CallMediaKind callMediaKindFromWire(Object? value) => value == 'video' ? CallMediaKind.video : CallMediaKind.voice;
 
 String callMediaKindToWire(CallMediaKind media) => media == CallMediaKind.video ? 'video' : 'voice';

@@ -1108,6 +1108,17 @@ export function extendedAccountMethods(): Record<string, MethodHandler> {
       );
     },
 
+    // Older 1-1 history from the phone; the user confirms on the phone and
+    // progress arrives as `history.phoneSync` events.
+    "sync.phoneHistory": async (ctx, params) => {
+      const slot = slotOf(ctx);
+      return ctx.accounts.startPhoneSync(slot, reqStr(params.threadId, "threadId"));
+    },
+
+    "sync.phoneHistoryCancel": async (ctx) => {
+      return ctx.accounts.cancelPhoneSync(slotOf(ctx));
+    },
+
     "backup.init": async (ctx, params) => {
       const slot = slotOf(ctx);
       return requireFn(ctx, slot, "extrasCommand", "backup")(

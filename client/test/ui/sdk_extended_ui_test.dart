@@ -172,7 +172,44 @@ void main() {
     expect(byKey('infoMediaStore'), findsNothing);
     expect(byKey('infoE2ee'), findsNothing);
     expect(byKey('infoUserQr'), findsNothing);
+    expect(byKey('infoPhoneSync'), findsNothing);
 
+    await drain(tester);
+  });
+
+  testWidgets('InfoPane syncs 1-1 history from the phone and shows progress', (tester) async {
+    final h = await pumpZalos(tester, size: compact);
+    await openThreadByKey(tester, 'u01');
+    await tapKey(tester, 'chatInfo', scroll: false);
+    final infoScroll = find.descendant(of: byKey('infoPane'), matching: find.byType(Scrollable));
+    await tester.scrollUntilVisible(byKey('infoPhoneSync'), 200, scrollable: infoScroll);
+
+    await tapKey(tester, 'infoPhoneSync', scroll: true);
+    expect(h.main.phoneSyncsStarted, ['u01']);
+
+    h.main.emitPhoneSync(const PhoneSyncEvent(threadId: 'u01', status: PhoneSyncStatus.receiving, received: 120, added: 0));
+    await settle(tester);
+    expect(find.textContaining('120'), findsWidgets);
+
+    // A second tap while running cancels instead of starting again.
+    await tapKey(tester, 'infoPhoneSync', scroll: true);
+    expect(h.main.phoneSyncCancels, 1);
+    expect(h.main.phoneSyncsStarted, ['u01']);
+
+    // Events for other threads are ignored.
+    h.main.emitPhoneSync(const PhoneSyncEvent(threadId: 'u02', status: PhoneSyncStatus.failed, received: 0, added: 0));
+    h.main.emitPhoneSync(const PhoneSyncEvent(threadId: 'u01', status: PhoneSyncStatus.done, received: 120, added: 87));
+    await settle(tester);
+    expect(find.textContaining('87'), findsWidgets);
+
+    await drain(tester);
+  });
+
+  testWidgets('InfoPane hides phone sync for groups', (tester) async {
+    await pumpZalos(tester, size: compact);
+    await openThreadByKey(tester, 'g01');
+    await tapKey(tester, 'chatInfo', scroll: false);
+    expect(byKey('infoPhoneSync'), findsNothing);
     await drain(tester);
   });
 }

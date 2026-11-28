@@ -214,6 +214,7 @@ class RealAccountSession implements AccountSession {
   final Map<String, Thread> _threadMap = {};
   final Map<String, _MessageList> _lists = {};
   final StreamController<TypingEvent> _typing = StreamController<TypingEvent>.broadcast();
+  final StreamController<PhoneSyncEvent> _phoneSync = StreamController<PhoneSyncEvent>.broadcast();
   final StreamController<BoardUpdateEvent> _boardUpdates = StreamController<BoardUpdateEvent>.broadcast();
   final StreamController<Map<String, dynamic>> _callMediaIce = StreamController<Map<String, dynamic>>.broadcast();
   final ValueNotifier<ActiveCall?> _activeCall = ValueNotifier<ActiveCall?>(null);
@@ -242,6 +243,19 @@ class RealAccountSession implements AccountSession {
 
   @override
   Stream<TypingEvent> get typing => _typing.stream;
+
+  @override
+  Stream<PhoneSyncEvent> get phoneSync => _phoneSync.stream;
+
+  @override
+  Future<void> startPhoneSync(String threadId) async {
+    await _channel.request('sync.phoneHistory', {'threadId': threadId});
+  }
+
+  @override
+  Future<void> cancelPhoneSync() async {
+    await _channel.request('sync.phoneHistoryCancel');
+  }
 
   @override
   Stream<BoardUpdateEvent> get boardUpdates => _boardUpdates.stream;
@@ -416,6 +430,13 @@ class RealAccountSession implements AccountSession {
         _contactsDirty = true;
       case 'typing':
         if (!_typing.isClosed) _typing.add(typingEventFromJson(event.data));
+      case 'history.phoneSync':
+        final sync = phoneSyncEventFromJson(event.data);
+        // Older messages were stored; a loaded list re-reads its pages.
+        if (sync.status == PhoneSyncStatus.done && sync.added > 0 && _lists.containsKey(_threadKey(sync.threadId, ThreadType.user))) {
+          unawaited(reloadMessages(sync.threadId, ThreadType.user));
+        }
+        if (!_phoneSync.isClosed) _phoneSync.add(sync);
       case 'board.updated':
         if (!_boardUpdates.isClosed) _boardUpdates.add(boardUpdateEventFromJson(event.data));
       case 'call.incoming':
@@ -2208,6 +2229,7 @@ class RealAccountSession implements AccountSession {
     }
     _mediaQueue.clear();
     unawaited(_typing.close());
+    unawaited(_phoneSync.close());
     unawaited(_boardUpdates.close());
     unawaited(_callMediaIce.close());
     _activeCall.dispose();

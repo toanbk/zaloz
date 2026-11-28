@@ -17,6 +17,7 @@ import {
   ReportReason as ZcaReportReason,
   TextStyle as ZcaTextStyle,
   ThreadType as ZThreadType,
+  parseSyncControl,
   Urgency as ZcaUrgency,
   ZaloApiError,
   buildZrtcExtendData,
@@ -59,12 +60,17 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, basename } from "node:path";
-import { assertPublicUrl, pinnedFetch } from "../media.ts";
+import { assertPublicUrl, fetchGuardedBytes, pinnedFetch } from "../media.ts";
+import { runPhoneSync } from "./phone-sync.ts";
+import { sharedSyncCrypto } from "./sync-wasm.ts";
 import { logSafeError } from "../security/audit.ts";
 import { mockGatewayFetch } from "./mock.ts";
 import { OaGateway } from "./oa.ts";
 import { AUTO_DELETE_TTLS } from "./types.ts";
 import type {
+  PhoneSyncHooks,
+  PhoneSyncRequest,
+  PhoneSyncResult,
   AccountStatus,
   Album,
   ArchivedChatList,
@@ -1428,6 +1434,28 @@ export async function enrichStickerUrl(
 }
 
 // Serialize outgoing Zalo calls: one at a time, >= 300 ms apart.
+// "<Browser> - <OS>", the device label Zalo Web sends with a sync request
+// and the phone shows when asking for confirmation.
+export function syncDeviceName(ua: string): string {
+  const browser = /Edg\//.test(ua)
+    ? "Edge"
+    : /Firefox\//.test(ua)
+      ? "Firefox"
+      : /Chrome\//.test(ua)
+        ? "Chrome"
+        : /Safari\//.test(ua)
+          ? "Safari"
+          : "Browser";
+  const os = /Windows/.test(ua)
+    ? "Windows"
+    : /Mac OS X|Macintosh/.test(ua)
+      ? "macOS"
+      : /Linux/.test(ua)
+        ? "Linux"
+        : "Unknown";
+  return `${browser} - ${os}`;
+}
+
 class CallQueue {
   private tail: Promise<unknown> = Promise.resolve();
   private last = 0;
@@ -1555,6 +1583,7 @@ export class ZcaGateway implements ZaloGateway {
       "profileSettings",
       "businessTools",
       "mediaStore",
+      "phoneSync",
       "e2ee",
     ];
   }
@@ -4302,6 +4331,109 @@ export class ZcaGateway implements ZaloGateway {
         more: Number(res.more) === 1,
       };
     });
+  }
+
+  // Phone history sync (Zalo Web's "sync messages"): ids are resolved
+  // through the paced queue, the long-running session itself is not
+  // queued so ordinary calls keep flowing while the phone uploads.
+  async syncPhoneHistory(
+    req: PhoneSyncRequest,
+    hooks: PhoneSyncHooks,
+    signal: AbortSignal,
+  ): Promise<PhoneSyncResult> {
+    const api = this.requireApi();
+    const selfUid = this.self.uid;
+    const peerUid = req.threadId;
+    const globalIds = await this.call(async () => {
+      const res = await api.getUserInfo([peerUid, selfUid]);
+      const out = new Map<string, string>();
+      const profiles = {
+        ...(res.unchanged_profiles ?? {}),
+        ...(res.changed_profiles ?? {}),
+      } as Record<string, { globalId?: unknown }>;
+      for (const [key, p] of Object.entries(profiles)) {
+        const g = typeof p?.globalId === "string" ? p.globalId : "";
+        if (g !== "") out.set(key.replace(/_0$/, ""), g);
+      }
+      return out;
+    });
+    const peerGlobalId = globalIds.get(peerUid);
+    const selfGlobalId = globalIds.get(selfUid);
+    if (peerGlobalId === undefined || selfGlobalId === undefined) {
+      hooks.onStatus("failed");
+      return { status: "failed", batches: 0, messages: 0 };
+    }
+    let crypto;
+    try {
+      crypto = await sharedSyncCrypto();
+    } catch (e) {
+      logSafeError("phone sync module", e);
+      hooks.onStatus("failed");
+      return { status: "failed", batches: 0, messages: 0 };
+    }
+    const l = api.listener;
+    const ua = this.creds.userAgent || DEFAULT_UA;
+    return runPhoneSync(
+      {
+        crypto,
+        deviceName: syncDeviceName(ua),
+        peerGlobalId,
+        ids: {
+          selfUid,
+          peerUid,
+          uidOf: (g) =>
+            g === selfGlobalId ? selfUid : g === peerGlobalId ? peerUid : undefined,
+        },
+        sendRequest: async (payload) => {
+          // The response's error_code sits outside the data the request
+          // resolves with, so read it from the raw frame.
+          let code: unknown;
+          const onRaw = (f: { cmd?: number; data?: { error_code?: unknown } }) => {
+            if (f.cmd === 590) code = f.data?.error_code;
+          };
+          l.on("raw_frame", onRaw);
+          try {
+            await l.requestCommand(590, 0, { data: payload }, 15_000);
+          } finally {
+            l.off("raw_frame", onRaw);
+          }
+          if (typeof code === "number" && code !== 0) {
+            throw new Error(`sync request refused: ${code}`);
+          }
+        },
+        sendAck: async (syncId, reason) => {
+          await l.requestCommand(
+            591,
+            0,
+            { data: { syncId, toDevice: 0, reason } },
+            5_000,
+          );
+        },
+        subscribe: (handler) => {
+          const onControl = (item: unknown) => {
+            const e = parseSyncControl(item);
+            if (e !== null) handler(e);
+          };
+          l.on("control", onControl);
+          return () => void l.off("control", onControl);
+        },
+        // Presigned storage url: no cookies, through the SSRF guard.
+        download: async (url, maxBytes) =>
+          (await fetchGuardedBytes(url, () => ({ "User-Agent": ua }), maxBytes))
+            .data,
+        decompress: (data) => new Uint8Array(Bun.zstdDecompressSync(data)),
+        toMessage: (m, threadId) =>
+          normalizeZcaMessage({
+            type: ZThreadType.User,
+            threadId,
+            isSelf: m.isSelf,
+            data: m.data,
+          }),
+      },
+      req,
+      hooks,
+      signal,
+    );
   }
 
   // getFullAvatar is the original upload; getAvatarUrlProfile (240 px) is
