@@ -249,7 +249,8 @@ device B as a normal event, and is also what Zalo echoes to the phone app.
   `sync.phoneHistoryCancel` with `sync.phoneHistory`. Progress is
   `history.phoneSyncAll {status, step, steps, conversations, received,
   added, threads}`, where `step` of `steps` is the request being confirmed
-  or received.
+  or received. Protocol details and how to follow Zalo updates:
+  [ZALO_PHONE_SYNC.md](ZALO_PHONE_SYNC.md).
 - Typing events carry `displayName` when the profiles cache knows the sender.
   `friendEvent` broadcasts `contacts.changed`; group update events apply
   rename/avatar changes and emit `thread.updated`.`

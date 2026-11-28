@@ -41,6 +41,8 @@ Deep references (read when you touch the area):
 - [docs/SECURITY_ARCHITECT.md](../../SECURITY_ARCHITECT.md): threat model and controls.
 - [docs/ZALO_SDK_AND_CALLS.md](../../ZALO_SDK_AND_CALLS.md):
   the internal Zalo SDK and the voice/video call stack.
+- [docs/ZALO_PHONE_SYNC.md](../../ZALO_PHONE_SYNC.md): syncing history
+  from the phone, and how to redo it when Zalo updates its web client.
 
 ## Repository map
 

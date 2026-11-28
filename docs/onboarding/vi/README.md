@@ -43,6 +43,8 @@ Tài liệu chuyên sâu (đọc khi động vào phần đó, hiện chỉ có 
 - [docs/SECURITY_ARCHITECT.md](../../SECURITY_ARCHITECT.md): mô hình mối đe doạ và các biện pháp bảo vệ.
 - [docs/ZALO_SDK_AND_CALLS.md](../../ZALO_SDK_AND_CALLS.md):
   SDK Zalo nội bộ và hệ thống gọi thoại/video.
+- [docs/ZALO_PHONE_SYNC.md](../../ZALO_PHONE_SYNC.md): đồng bộ lịch sử từ
+  điện thoại, và cách làm lại khi Zalo cập nhật bản web.
 
 ## Bản đồ repo
 
