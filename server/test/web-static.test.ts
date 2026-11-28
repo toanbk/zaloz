@@ -4,10 +4,12 @@ import { createServer, request as httpRequest, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createWebStaticHandler } from "../src/web_static.ts";
+import { brotliDecompressSync, gunzipSync } from "node:zlib";
+import { createWebStaticHandler, pickEncoding } from "../src/web_static.ts";
 
 const INDEX_HTML = "<!doctype html><title>zalos</title>";
 const WASM_BYTES = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]);
+const BIG_JS = "function main() { return 'zalos'; }\n".repeat(400);
 
 let root: string;
 let server: Server;
@@ -16,6 +18,7 @@ let port: number;
 function rawRequest(
   path: string,
   method: "GET" | "HEAD" | "POST" = "GET",
+  headers: Record<string, string> = {},
 ): Promise<{
   status: number;
   headers: Record<string, string | string[] | undefined>;
@@ -23,7 +26,7 @@ function rawRequest(
 }> {
   return new Promise((resolve, reject) => {
     const req = httpRequest(
-      { hostname: "127.0.0.1", port, path, method },
+      { hostname: "127.0.0.1", port, path, method, headers },
       (res) => {
         const chunks: Buffer[] = [];
         res.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
@@ -47,6 +50,8 @@ beforeAll(async () => {
   writeFileSync(join(root, "main.dart.js"), "main()");
   mkdirSync(join(root, "pkg"));
   writeFileSync(join(root, "pkg", "x.wasm"), WASM_BYTES);
+  writeFileSync(join(root, "big.js"), BIG_JS);
+  writeFileSync(join(root, "big.png"), BIG_JS);
 
   const handler = createWebStaticHandler(root);
   if (handler === null) throw new Error("handler was not created");
@@ -131,6 +136,53 @@ test("missing or incomplete web roots do not create a handler", () => {
   } finally {
     rmSync(empty, { recursive: true, force: true });
   }
+});
+
+test("pickEncoding prefers brotli and honours q=0", () => {
+  expect(pickEncoding("gzip, deflate, br, zstd")).toBe("br");
+  expect(pickEncoding("gzip")).toBe("gzip");
+  expect(pickEncoding("br;q=0, gzip;q=0.5")).toBe("gzip");
+  expect(pickEncoding("identity")).toBeNull();
+  expect(pickEncoding(undefined)).toBeNull();
+});
+
+test("compressible files are sent with brotli when accepted", async () => {
+  const res = await rawRequest("/big.js", "GET", { "Accept-Encoding": "gzip, br" });
+  expect(res.status).toBe(200);
+  expect(res.headers["content-encoding"]).toBe("br");
+  expect(res.headers.vary).toBe("Accept-Encoding");
+  expect(res.headers["content-type"]).toBe("text/javascript; charset=utf-8");
+  expect(Number(res.headers["content-length"])).toBe(res.body.length);
+  expect(res.body.length).toBeLessThan(BIG_JS.length / 10);
+  expect(brotliDecompressSync(res.body).toString()).toBe(BIG_JS);
+});
+
+test("gzip is used when brotli is not accepted, and HEAD matches GET", async () => {
+  const res = await rawRequest("/big.js", "GET", { "Accept-Encoding": "gzip" });
+  expect(res.headers["content-encoding"]).toBe("gzip");
+  expect(gunzipSync(res.body).toString()).toBe(BIG_JS);
+
+  const head = await rawRequest("/big.js", "HEAD", { "Accept-Encoding": "gzip" });
+  expect(head.status).toBe(200);
+  expect(head.headers["content-encoding"]).toBe("gzip");
+  expect(head.headers["content-length"]).toBe(String(res.body.length));
+  expect(head.body.length).toBe(0);
+});
+
+test("identity is sent without Accept-Encoding, for small files and for images", async () => {
+  const plain = await rawRequest("/big.js");
+  expect(plain.headers["content-encoding"]).toBeUndefined();
+  expect(plain.headers.vary).toBe("Accept-Encoding");
+  expect(plain.body.toString()).toBe(BIG_JS);
+
+  const small = await rawRequest("/main.dart.js", "GET", { "Accept-Encoding": "br" });
+  expect(small.headers["content-encoding"]).toBeUndefined();
+  expect(small.body.toString()).toBe("main()");
+
+  const image = await rawRequest("/big.png", "GET", { "Accept-Encoding": "br" });
+  expect(image.headers["content-encoding"]).toBeUndefined();
+  expect(image.headers.vary).toBeUndefined();
+  expect(image.body.length).toBe(BIG_JS.length);
 });
 
 test("files revalidate and answer If-Modified-Since with 304", async () => {

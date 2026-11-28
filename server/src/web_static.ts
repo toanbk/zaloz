@@ -1,6 +1,22 @@
 import { createReadStream, existsSync, realpathSync, statSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
+import { promisify } from "node:util";
+import { brotliCompress, constants as zlibConstants, gzip } from "node:zlib";
+
+const brotliAsync = promisify(brotliCompress);
+const gzipAsync = promisify(gzip);
+
+// Formats that are already compressed (images, woff2) are sent as-is.
+const COMPRESSIBLE_EXTS = new Set([
+  ".html", ".js", ".mjs", ".json", ".wasm", ".css", ".svg", ".ttf", ".otf",
+  ".map", ".txt", ".webmanifest", ".ico",
+]);
+const MIN_COMPRESS_BYTES = 1024;
+const MAX_COMPRESS_BYTES = 64 * 1024 * 1024;
+
+type Encoding = "br" | "gzip";
 
 const SECURITY_HEADERS: Record<string, string> = {
   "Cross-Origin-Opener-Policy": "same-origin",
@@ -72,6 +88,76 @@ function setSecurityHeaders(res: ServerResponse) {
   }
 }
 
+/** Picks brotli over gzip from Accept-Encoding; a `q=0` entry refuses it. */
+export function pickEncoding(header: string | string[] | undefined): Encoding | null {
+  const accepted = new Set<string>();
+  for (const part of String(header ?? "").split(",")) {
+    const [token, ...params] = part.trim().toLowerCase().split(";");
+    if (token === undefined || token === "") continue;
+    const q = params.map((p) => p.trim()).find((p) => p.startsWith("q="));
+    if (q !== undefined && Number(q.slice(2)) === 0) continue;
+    accepted.add(token);
+  }
+  if (accepted.has("br")) return "br";
+  if (accepted.has("gzip")) return "gzip";
+  return null;
+}
+
+type CacheEntry = { mtimeMs: number; size: number; body: Promise<Buffer | null> };
+const compressedCache = new Map<string, CacheEntry>();
+
+/**
+ * Compresses a file once per (encoding, path, mtime, size) and keeps the
+ * result in memory; the web root is a fixed build output, so the cache stays
+ * bounded by its size. Resolves to null when compression fails.
+ */
+function compressedBody(
+  filePath: string,
+  encoding: Encoding,
+  mtimeMs: number,
+  size: number,
+): Promise<Buffer | null> {
+  const key = `${encoding}:${filePath}`;
+  const cached = compressedCache.get(key);
+  if (cached !== undefined && cached.mtimeMs === mtimeMs && cached.size === size) {
+    return cached.body;
+  }
+  const body = (async () => {
+    try {
+      const raw = await readFile(filePath);
+      return encoding === "br"
+        ? await brotliAsync(raw, {
+            params: {
+              [zlibConstants.BROTLI_PARAM_QUALITY]: 9,
+              [zlibConstants.BROTLI_PARAM_SIZE_HINT]: raw.length,
+            },
+          })
+        : await gzipAsync(raw, { level: 9 });
+    } catch {
+      return null;
+    }
+  })();
+  compressedCache.set(key, { mtimeMs, size, body });
+  body.then((value) => {
+    if (value === null && compressedCache.get(key)?.body === body) {
+      compressedCache.delete(key);
+    }
+  });
+  return body;
+}
+
+function sendIdentity(res: ServerResponse, filePath: string, size: number, headOnly: boolean) {
+  res.setHeader("Content-Length", size);
+  res.writeHead(200);
+  if (headOnly) {
+    res.end();
+    return;
+  }
+  const stream = createReadStream(filePath);
+  stream.on("error", () => res.destroy());
+  stream.pipe(res);
+}
+
 function send404(res: ServerResponse) {
   res.writeHead(404);
   res.end();
@@ -111,16 +197,28 @@ function serveFile(
     res.end();
     return true;
   }
-  res.setHeader("Content-Length", stat.size);
-  res.writeHead(200);
-  if (headOnly) {
-    res.end();
+  const compressible =
+    COMPRESSIBLE_EXTS.has(ext) &&
+    stat.size >= MIN_COMPRESS_BYTES &&
+    stat.size <= MAX_COMPRESS_BYTES;
+  if (compressible) res.setHeader("Vary", "Accept-Encoding");
+  const encoding = compressible ? pickEncoding(req.headers["accept-encoding"]) : null;
+  if (encoding === null) {
+    sendIdentity(res, filePath, stat.size, headOnly);
     return true;
   }
 
-  const stream = createReadStream(filePath);
-  stream.on("error", () => res.destroy());
-  stream.pipe(res);
+  compressedBody(filePath, encoding, stat.mtimeMs, stat.size).then((body) => {
+    if (res.destroyed) return;
+    if (body === null) {
+      sendIdentity(res, filePath, stat.size, headOnly);
+      return;
+    }
+    res.setHeader("Content-Encoding", encoding);
+    res.setHeader("Content-Length", body.length);
+    res.writeHead(200);
+    res.end(headOnly ? undefined : body);
+  });
   return true;
 }
 
