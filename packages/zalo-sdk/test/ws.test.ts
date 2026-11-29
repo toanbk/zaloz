@@ -215,3 +215,43 @@ describe("WebSocket binary framing & listener", () => {
     await new Promise<void>((r) => wss.close(() => r()));
   });
 });
+
+describe("live message push lists", () => {
+  type Dispatch = { dispatchCommand(cmd: number, sub: number, data: Record<string, unknown>): void };
+  const msg = (id: string, uidFrom: string, idTo: string) => ({
+    msgId: id,
+    cliMsgId: `c${id}`,
+    msgType: "webchat",
+    uidFrom,
+    idTo,
+    ts: "1700000000000",
+    content: `m${id}`,
+  });
+  const collect = (data: Record<string, unknown>, cmd: number) => {
+    const listener = new ZaloListener(makeContext("ws://127.0.0.1:1/ws"));
+    const got: Array<{ type: ThreadType; threadId: string; id: string }> = [];
+    listener.on("message", (m: { type: ThreadType; threadId: string; data: { msgId: string } }) =>
+      got.push({ type: m.type, threadId: m.threadId, id: m.data.msgId }),
+    );
+    (listener as unknown as Dispatch).dispatchCommand(cmd, 0, data);
+    return got;
+  };
+
+  test("a 1-1 push with an empty groupMsgs still delivers msgs", () => {
+    expect(
+      collect({ msgs: [msg("1", "20002", "0")], groupMsgs: [] }, WS_CMD.PUSH_MSG_1_1),
+    ).toEqual([{ type: ThreadType.User, threadId: "20002", id: "1" }]);
+  });
+
+  test("a group push with an empty msgs still delivers groupMsgs", () => {
+    expect(
+      collect({ msgs: [], groupMsgs: [msg("2", "20002", "g9")] }, WS_CMD.PUSH_MSG_GROUP),
+    ).toEqual([{ type: ThreadType.Group, threadId: "g9", id: "2" }]);
+  });
+
+  test("a group push that only fills msgs stays a group message", () => {
+    expect(collect({ msgs: [msg("3", "20002", "g9")] }, WS_CMD.PUSH_MSG_GROUP)).toEqual([
+      { type: ThreadType.Group, threadId: "g9", id: "3" },
+    ]);
+  });
+});

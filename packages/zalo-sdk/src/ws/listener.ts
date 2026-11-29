@@ -339,11 +339,15 @@ export class ZaloListener extends EventEmitter {
       case WS_CMD.PUSH_MSG_GROUP:
       case WS_CMD.PUSH_MISS_MSG:
       case WS_CMD.GET_MSG: {
-        const isGroup = cmd === WS_CMD.PUSH_MSG_GROUP || Boolean(data.groupMsgs);
-        const list = (data.groupMsgs ?? data.msgs ?? []) as TMessage[];
-        if (Array.isArray(list)) {
-          for (const m of list) this.handleInboundMessage(m, isGroup, false);
-        }
+        // Zalo sends both `msgs` and `groupMsgs`, one of them often an
+        // empty array, so each list is read on its own: an empty
+        // `groupMsgs` must not hide the 1-1 messages in `msgs`. A group
+        // push that only fills `msgs` still counts as group.
+        const userList = Array.isArray(data.msgs) ? (data.msgs as TMessage[]) : [];
+        const groupList = Array.isArray(data.groupMsgs) ? (data.groupMsgs as TMessage[]) : [];
+        const userAsGroup = cmd === WS_CMD.PUSH_MSG_GROUP && groupList.length === 0;
+        for (const m of userList) this.handleInboundMessage(m, userAsGroup, false);
+        for (const m of groupList) this.handleInboundMessage(m, true, false);
         return;
       }
 

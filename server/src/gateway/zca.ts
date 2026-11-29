@@ -1911,6 +1911,30 @@ export class ZcaGateway implements ZaloGateway {
     l.on("disconnected", (code, _reason) => onDown(code));
     l.on("closed", (code, _reason) => onDown(code));
     l.on("error", (e) => logSafeError("[zca] listener error", e));
+    // ZALOS_WS_DEBUG=1 logs each inbound frame's command, sub-command and
+    // message count, never its content, to diagnose missing deliveries.
+    if (process.env.ZALOS_WS_DEBUG === "1") {
+      l.on("raw_frame", (f: { cmd: number; subCmd: number; data?: unknown }) => {
+        const d = objectOf(objectOf(f.data)?.data ?? f.data);
+        const n = Array.isArray(d?.msgs)
+          ? d.msgs.length
+          : Array.isArray(d?.groupMsgs)
+            ? d.groupMsgs.length
+            : undefined;
+        console.log(
+          `[zca] frame cmd=${f.cmd} sub=${f.subCmd}${n !== undefined ? ` msgs=${n}` : ""}`,
+        );
+        const list = (d?.msgs ?? d?.groupMsgs) as unknown;
+        if (Array.isArray(list)) {
+          for (const m of list) {
+            const o = objectOf(m) ?? {};
+            console.log(
+              `[zca]   msg id=${String(o.msgId)} cli=${String(o.cliMsgId)} type=${String(o.msgType)} self=${o.uidFrom === "0" || o.uidFrom === this.self.uid}`,
+            );
+          }
+        }
+      });
+    }
     l.on("typing", (t: Typing) =>
       this.emit("typing", {
         threadId: t.threadId,
